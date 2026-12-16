@@ -47,6 +47,18 @@ class ApiClientContractTest {
         val again = api.uploadPoints(server, login.token, listOf(point))
         assertEquals(0L, again.inserted)
 
+        val before = api.siteSettings(server, login.token)
+        val changed = api.setPublicDelay(server, login.token, 0)
+        assertEquals(0, changed.publicDelayHours)
+        assertEquals(0, api.siteSettings(server, login.token).publicDelayHours)
+        api.setPublicDelay(server, login.token, before.publicDelayHours)
+        try {
+            api.setPublicDelay(server, login.token, before.maxPublicDelayHours + 1)
+            fail("delay above the maximum should be refused")
+        } catch (e: ApiException) {
+            assertEquals(400, e.status)
+        }
+
         val devices = api.devices(server, login.token)
         assertTrue(devices.any { it.current && it.id == login.deviceId && it.name == "contract-test" })
 

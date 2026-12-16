@@ -22,6 +22,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -40,12 +41,14 @@ import fr.johanbaskovec.voyage.tracking.TrackingMode
 import fr.johanbaskovec.voyage.ui.theme.StatNumber
 import kotlinx.coroutines.delay
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /** Actions déclenchées depuis l'écran d'accueil. */
 class HomeActions(
     val onTrackingChange: (Boolean) -> Unit,
     val onModeChange: (TrackingMode) -> Unit,
     val onSyncNow: () -> Unit,
+    val onPublicDelayChange: (Int) -> Unit,
     val onRequestLocation: () -> Unit,
     val onRequestBackgroundLocation: () -> Unit,
     val onRequestNotifications: () -> Unit,
@@ -60,6 +63,7 @@ class HomeActions(
 fun HomeScreen(
     state: HomeState,
     permissions: PermissionState,
+    publication: PublicationState,
     actions: HomeActions,
     modifier: Modifier = Modifier,
 ) {
@@ -102,6 +106,8 @@ fun HomeScreen(
         )
 
         StatusCard(state, now, actions.onSyncNow)
+
+        PublicationCard(publication, actions.onPublicDelayChange)
 
         Text(
             "Un seul téléphone doit enregistrer le trajet à la fois, sinon il apparaîtra en double.",
@@ -225,6 +231,66 @@ private fun StatusCard(state: HomeState, now: Long, onSyncNow: () -> Unit) {
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
             FilledTonalButton(onClick = onSyncNow) { Text("Envoyer maintenant") }
+        }
+    }
+}
+
+/** Crans du curseur de délai, en heures. */
+private val DELAY_STEPS = listOf(0, 1, 2, 6, 12, 24, 48, 72, 168)
+
+private fun delayLabel(hours: Int) = when {
+    hours == 0 -> "Immédiat"
+    hours == 168 -> "1 semaine"
+    else -> "$hours h"
+}
+
+@Composable
+private fun PublicationCard(state: PublicationState, onChange: (Int) -> Unit) {
+    val hours = state.hours
+    // Position du curseur pendant qu'on le fait glisser, null sinon.
+    var dragged by remember { mutableStateOf<Float?>(null) }
+    val index = dragged ?: DELAY_STEPS.indexOfLast { it <= (hours ?: 48) }.coerceAtLeast(0).toFloat()
+    // La valeur du serveur peut ne pas tomber sur un cran : on l'affiche telle quelle.
+    val shown = dragged?.let { DELAY_STEPS[it.roundToInt()] } ?: hours
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Délai de publication", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                Text(
+                    when {
+                        shown == null -> "…"
+                        state.saving -> "${delayLabel(shown)} · envoi…"
+                        else -> delayLabel(shown)
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (shown == 0) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                )
+            }
+            Slider(
+                value = index,
+                onValueChange = { dragged = it },
+                onValueChangeFinished = {
+                    val chosen = DELAY_STEPS[index.roundToInt()]
+                    dragged = null
+                    if (chosen != hours) onChange(chosen)
+                },
+                valueRange = 0f..(DELAY_STEPS.size - 1).toFloat(),
+                steps = DELAY_STEPS.size - 2,
+                enabled = hours != null && !state.saving,
+            )
+            Text(
+                when (shown) {
+                    null -> "Chargement du réglage…"
+                    0 -> "Les positions apparaissent sur le site dès leur envoi. Pratique pour tester : " +
+                        "pensez à remettre un délai avant de partir."
+                    else -> "Les positions apparaissent sur le site ${delayLabel(shown)} après leur enregistrement."
+                } + " Réglage commun à vous deux.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            state.error?.let {
+                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
         }
     }
 }

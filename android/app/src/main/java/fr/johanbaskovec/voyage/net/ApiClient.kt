@@ -66,6 +66,18 @@ private data class PointsRequest(val points: List<PointDto>)
 @Serializable
 data class PointsResponse(val received: Int, val inserted: Long)
 
+@Serializable
+data class SiteSettingsDto(
+    @SerialName("public_delay_hours") val publicDelayHours: Int,
+    @SerialName("default_public_delay_hours") val defaultPublicDelayHours: Int = 48,
+    @SerialName("max_public_delay_hours") val maxPublicDelayHours: Int = 168,
+)
+
+@Serializable
+private data class SiteSettingsRequest(
+    @SerialName("public_delay_hours") val publicDelayHours: Int,
+)
+
 /** Erreur renvoyée par le serveur. */
 class ApiException(val status: Int, message: String) : IOException(message) {
     val isUnauthorized get() = status == 401
@@ -100,6 +112,14 @@ class ApiClient {
     suspend fun revokeDevice(server: String, token: String, id: Long) {
         call(server, "devices/$id/revoke", token, "{}")
     }
+
+    suspend fun siteSettings(server: String, token: String): SiteSettingsDto =
+        json.decodeFromString(call(server, "settings", token, null))
+
+    suspend fun setPublicDelay(server: String, token: String, hours: Int): SiteSettingsDto =
+        json.decodeFromString(
+            call(server, "settings", token, json.encodeToString(SiteSettingsRequest(hours))),
+        )
 
     suspend fun uploadPoints(server: String, token: String, points: List<PointEntity>): PointsResponse {
         val body = PointsRequest(

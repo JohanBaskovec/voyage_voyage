@@ -16,6 +16,7 @@ use serde_json::Value;
 use crate::AppState;
 use crate::db::now_ms;
 use crate::error::{AppError, AppResult};
+use crate::settings;
 use crate::track::{self, RawPoint, Zone};
 
 pub fn router() -> Router<AppState> {
@@ -182,9 +183,10 @@ async fn map_page(State(state): State<AppState>, Path(lang): Path<String>) -> Ap
         km: t.km,
         days: t.days,
         since: t.since,
-        delay_notice: t
-            .delay_notice
-            .replace("{h}", &state.config.public_delay_hours.to_string()),
+        delay_notice: match settings::public_delay_hours(&state).await? {
+            0 => String::new(),
+            h => t.delay_notice.replace("{h}", &h.to_string()),
+        },
         other_lang_label: t.other_lang_label,
         // Échappe « < » pour qu'aucun texte ne puisse fermer la balise <script>.
         js_texts: serde_json::to_string(&t.js)
@@ -253,7 +255,7 @@ async fn public_track(State(state): State<AppState>) -> AppResult<Response> {
 }
 
 pub async fn compute_public_track(state: &AppState) -> anyhow::Result<Value> {
-    let cutoff = now_ms() - state.config.public_delay_ms();
+    let cutoff = now_ms() - settings::public_delay_hours(state).await? * 3_600_000;
     let rows: Vec<(i64, f64, f64, Option<f64>)> = sqlx::query_as(
         "SELECT recorded_at, lat, lon, accuracy FROM points
          WHERE recorded_at <= ? ORDER BY recorded_at",

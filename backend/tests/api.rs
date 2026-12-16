@@ -284,3 +284,61 @@ async fn public_site_pages() {
     let (status, _) = send(&app, get("/static/nope.js", None)).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn public_delay_can_be_changed_by_authors() {
+    let (_, app) = setup().await;
+    let token = login(&app).await;
+    let now = now_ms();
+    let batch = json!({"points": [
+        point("a", now - 2 * H, 45.00, 3.0),
+        point("b", now - H, 45.10, 3.0),
+    ]});
+    send(&app, post("/api/v1/points", Some(&token), batch)).await;
+
+    let (status, _) = send(&app, get("/api/v1/settings", None)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = send(&app, get("/api/v1/settings", Some(&token))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["public_delay_hours"], 48);
+    assert_eq!(body["default_public_delay_hours"], 48);
+
+    // Avec 48 h de délai, rien n'est encore public (et le tracé est mis en cache).
+    let (_, body) = send(&app, get("/api/public/track", None)).await;
+    assert!(body["stats"]["distance_km"].as_f64().unwrap_or(0.0) < 1.0);
+
+    let (status, _) = send(
+        &app,
+        post(
+            "/api/v1/settings",
+            Some(&token),
+            json!({"public_delay_hours": 200}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, body) = send(
+        &app,
+        post(
+            "/api/v1/settings",
+            Some(&token),
+            json!({"public_delay_hours": 0}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["public_delay_hours"], 0);
+
+    // Le changement s'applique tout de suite, malgré le cache.
+    let (_, body) = send(&app, get("/api/public/track", None)).await;
+    assert!(
+        body["stats"]["distance_km"].as_f64().unwrap() > 10.0,
+        "{body}"
+    );
+
+    let res = app.clone().oneshot(get("/fr/", None)).await.unwrap();
+    let html = res.into_body().collect().await.unwrap().to_bytes();
+    let html = String::from_utf8_lossy(&html);
+    assert!(!html.contains("heures de décalage"));
+}

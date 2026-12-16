@@ -37,7 +37,7 @@
     </div>
 
     <p class="message" id="message" hidden></p>
-    <p class="delay">{{ delay_notice }}</p>
+    {% if !delay_notice.is_empty() %}<p class="delay">{{ delay_notice }}</p>{% endif %}
   </header>
 
   <script type="application/json" id="texts">{{ js_texts|safe }}</script>

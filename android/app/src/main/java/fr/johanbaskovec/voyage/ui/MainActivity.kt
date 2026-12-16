@@ -81,13 +81,21 @@ class MainActivity : ComponentActivity() {
                             }
                             else -> {
                                 val home by vm.home.collectAsStateWithLifecycle()
+                                val publication by vm.publication.collectAsStateWithLifecycle()
+                                // Recharge le délai à chaque retour : l'autre auteur a pu le changer.
+                                LifecycleResumeEffect(Unit) {
+                                    vm.loadPublication()
+                                    onPauseOrDispose { }
+                                }
                                 HomeScreen(
                                     state = home,
                                     permissions = permissions,
+                                    publication = publication,
                                     actions = HomeActions(
                                         onTrackingChange = vm::setTracking,
                                         onModeChange = vm::setMode,
                                         onSyncNow = vm::syncNow,
+                                        onPublicDelayChange = vm::setPublicDelay,
                                         onRequestLocation = ::requestLocation,
                                         onRequestBackgroundLocation = ::requestBackgroundLocation,
                                         onRequestNotifications = ::requestNotifications,

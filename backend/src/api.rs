@@ -11,6 +11,7 @@ use crate::AppState;
 use crate::auth::{self, AuthUser, ClientIp, User};
 use crate::db::now_ms;
 use crate::error::{AppError, AppResult};
+use crate::settings;
 
 /// Nombre maximal de points par envoi.
 pub const MAX_POINTS_PER_BATCH: usize = 1000;
@@ -23,6 +24,7 @@ pub fn router() -> Router<AppState> {
         .route("/devices", get(list_devices))
         .route("/devices/{id}/revoke", post(revoke_device))
         .route("/points", post(upload_points))
+        .route("/settings", get(get_settings).post(update_settings))
 }
 
 // ---------------------------------------------------------------------------
@@ -149,6 +151,59 @@ async fn revoke_device(
         .execute(&state.db)
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------------------------------------------------------------------------
+// Réglages du site
+
+#[derive(Serialize)]
+struct SettingsResponse {
+    /// Délai avant qu'une position soit visible sur le site, en heures.
+    public_delay_hours: i64,
+    /// Délai prévu par la configuration du serveur.
+    default_public_delay_hours: i64,
+    max_public_delay_hours: i64,
+}
+
+async fn settings_response(state: &AppState) -> AppResult<Json<SettingsResponse>> {
+    Ok(Json(SettingsResponse {
+        public_delay_hours: settings::public_delay_hours(state).await?,
+        default_public_delay_hours: state.config.public_delay_hours,
+        max_public_delay_hours: settings::MAX_PUBLIC_DELAY_HOURS,
+    }))
+}
+
+async fn get_settings(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> AppResult<Json<SettingsResponse>> {
+    auth.require_author()?;
+    settings_response(&state).await
+}
+
+#[derive(Deserialize)]
+struct SettingsRequest {
+    public_delay_hours: Option<i64>,
+}
+
+async fn update_settings(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<SettingsRequest>,
+) -> AppResult<Json<SettingsResponse>> {
+    auth.require_author()?;
+    if let Some(hours) = req.public_delay_hours {
+        if !(0..=settings::MAX_PUBLIC_DELAY_HOURS).contains(&hours) {
+            return Err(AppError::BadRequest(format!(
+                "public_delay_hours must be between 0 and {}",
+                settings::MAX_PUBLIC_DELAY_HOURS
+            )));
+        }
+        settings::set_public_delay_hours(&state.db, hours).await?;
+        state.track_cache.clear();
+        tracing::info!(user = auth.user.username, hours, "public delay changed");
+    }
+    settings_response(&state).await
 }
 
 // ---------------------------------------------------------------------------

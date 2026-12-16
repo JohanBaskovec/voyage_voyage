@@ -42,6 +42,13 @@ data class DevicesState(
     val error: String? = null,
 )
 
+/** Délai de publication sur le site (réglage du serveur, commun aux deux auteurs). */
+data class PublicationState(
+    val hours: Int? = null,
+    val saving: Boolean = false,
+    val error: String? = null,
+)
+
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val c = app.container
     private val dao = c.database.points()
@@ -67,6 +74,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _devices = MutableStateFlow(DevicesState())
     val devices: StateFlow<DevicesState> = _devices.asStateFlow()
+
+    private val _publication = MutableStateFlow(PublicationState())
+    val publication: StateFlow<PublicationState> = _publication.asStateFlow()
+
+    fun loadPublication() {
+        val token = c.tokens.get() ?: return
+        viewModelScope.launch {
+            try {
+                val res = c.api.siteSettings(c.settings.current().serverUrl, token)
+                _publication.value = PublicationState(hours = res.publicDelayHours)
+            } catch (e: IOException) {
+                _publication.update { it.copy(error = "Délai de publication inconnu : ${e.message}") }
+            }
+        }
+    }
+
+    fun setPublicDelay(hours: Int) {
+        val token = c.tokens.get() ?: return
+        val previous = _publication.value.hours
+        _publication.value = PublicationState(hours = hours, saving = true)
+        viewModelScope.launch {
+            _publication.value = try {
+                val res = c.api.setPublicDelay(c.settings.current().serverUrl, token, hours)
+                PublicationState(hours = res.publicDelayHours)
+            } catch (e: IOException) {
+                PublicationState(hours = previous, error = "Délai non enregistré : ${e.message}")
+            }
+        }
+    }
 
     fun refreshPermissions() {
         _permissions.value = PermissionState.of(getApplication())

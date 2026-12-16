@@ -32,7 +32,7 @@ deploy/    Fichiers d'installation sur le VPS (Caddy, systemd)
 - Site public en français et en anglais : carte OpenStreetMap (tuiles
   OpenFreeMap), trajet coloré du départ à aujourd'hui, kilomètres, jours de
   route, dernière position connue.
-- **Délai de 48 h** avant publication, et **zones floues** jamais publiées.
+- **Délai de publication** (48 h par défaut, réglable depuis l'appli avec un curseur, de « immédiat » à une semaine), et **zones floues** jamais publiées.
 - Nettoyage du tracé : points imprécis, sauts GPS, bruit à l'arrêt,
   simplification.
 - Sauvegarde quotidienne et cohérente de la base (`VACUUM INTO`).

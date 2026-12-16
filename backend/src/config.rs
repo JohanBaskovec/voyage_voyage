@@ -40,6 +40,7 @@ pub struct Config {
     pub site_title: String,
 
     /// Délai avant qu'une position soit visible publiquement, en heures.
+    /// Valeur par défaut : les auteurs peuvent le changer depuis l'appli.
     #[arg(
         long,
         env = "VOYAGE_PUBLIC_DELAY_HOURS",
@@ -88,10 +89,6 @@ impl Config {
 
     pub fn backup_dir(&self) -> PathBuf {
         self.data_dir.join("backups")
-    }
-
-    pub fn public_delay_ms(&self) -> i64 {
-        self.public_delay_hours * 3600 * 1000
     }
 
     /// Configuration pour les tests.
