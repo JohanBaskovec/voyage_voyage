@@ -284,7 +284,7 @@ impl FromRequestParts<AppState> for AuthUser {
 // ---------------------------------------------------------------------------
 // Adresse IP du client et limitation des tentatives
 
-/// Adresse IP du client. Derrière Caddy, on lit `X-Forwarded-For` si
+/// Adresse IP du client. Derrière Nginx ou Caddy, on lit `X-Forwarded-For` si
 /// `trust_proxy` est activé.
 #[derive(Debug, Clone)]
 pub struct ClientIp(pub Option<IpAddr>);
@@ -297,12 +297,13 @@ impl FromRequestParts<AppState> for ClientIp {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         if state.config.trust_proxy {
-            let forwarded = parts
-                .headers
-                .get("x-forwarded-for")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.split(',').next())
-                .and_then(|v| v.trim().parse().ok());
+            let forwarded = forwarded_client_ip(
+                parts
+                    .headers
+                    .get_all("x-forwarded-for")
+                    .iter()
+                    .filter_map(|v| v.to_str().ok()),
+            );
             if forwarded.is_some() {
                 return Ok(ClientIp(forwarded));
             }
@@ -313,6 +314,18 @@ impl FromRequestParts<AppState> for ClientIp {
             .map(|ci| ci.0.ip());
         Ok(ClientIp(peer))
     }
+}
+
+/// Adresse du client d'après `X-Forwarded-For`. On prend la **dernière**
+/// adresse : c'est celle ajoutée par notre propre proxy (Nginx, Caddy),
+/// alors que les précédentes viennent du visiteur et peuvent être inventées.
+pub fn forwarded_client_ip<'a>(values: impl Iterator<Item = &'a str>) -> Option<IpAddr> {
+    values
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .last()
+        .and_then(|v| v.parse().ok())
 }
 
 /// Limite le nombre d'échecs de connexion par clé (IP, identifiant)
@@ -394,6 +407,23 @@ mod tests {
         assert!(!rl.is_blocked("other"));
         rl.reset("k");
         assert!(!rl.is_blocked("k"));
+    }
+
+    #[test]
+    fn forwarded_ip_takes_the_proxy_entry() {
+        let ip = |headers: &[&str]| forwarded_client_ip(headers.iter().copied());
+        assert_eq!(ip(&["203.0.113.7"]), Some("203.0.113.7".parse().unwrap()));
+        // Le visiteur a inventé « 6.6.6.6 », le proxy a ajouté sa vraie adresse.
+        assert_eq!(
+            ip(&["6.6.6.6, 203.0.113.7"]),
+            Some("203.0.113.7".parse().unwrap())
+        );
+        assert_eq!(
+            ip(&["6.6.6.6", "2001:db8::1"]),
+            Some("2001:db8::1".parse().unwrap())
+        );
+        assert_eq!(ip(&["garbage"]), None);
+        assert_eq!(ip(&[]), None);
     }
 
     #[test]

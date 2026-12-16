@@ -99,12 +99,16 @@ Pour savoir lequel tourne : `systemctl is-active caddy nginx apache2`.
 - **Caddy** : ajoutez le bloc de [`Caddyfile`](Caddyfile) à
   `/etc/caddy/Caddyfile`, puis lancez `sudo systemctl reload caddy`. Le HTTPS
   est automatique.
-- **Nginx derrière Cloudflare** : copiez [`nginx.conf`](nginx.conf) sur le
-  VPS, remplacez les deux chemins `ssl_certificate` par ceux de vos autres
-  sites, puis suivez les instructions en tête du fichier.
-- **Nginx sans Cloudflare** : utilisez `listen 80;` à la place des lignes
-  `listen 443` et `ssl_certificate`, puis lancez
-  `sudo certbot --nginx -d voyage.johanbaskovec.fr`.
+- **Nginx** (le cas de ce VPS) : [`nginx.conf`](nginx.conf) suit les
+  conventions des autres sous-domaines (certificat d'origine Cloudflare via
+  `snippets/tls-johanbaskovec.fr.conf`, vraie IP réglée dans
+  `conf.d/cloudflare-realip.conf`). Copiez-le dans
+  `/etc/nginx/sites-available/voyage.johanbaskovec.fr`, puis :
+
+  ```bash
+  ln -s /etc/nginx/sites-available/voyage.johanbaskovec.fr /etc/nginx/sites-enabled/
+  nginx -t && systemctl reload nginx
+  ```
 
 Le site est alors en ligne sur https://voyage.johanbaskovec.fr.
 
