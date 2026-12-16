@@ -97,6 +97,7 @@ async fn serve(pool: sqlx::SqlitePool, config: Config) -> anyhow::Result<()> {
         pool.clone(),
         config.backup_dir(),
         config.media_dir(),
+        config.upload_dir(),
         config.backup_hour_utc,
         config.backup_keep,
     );

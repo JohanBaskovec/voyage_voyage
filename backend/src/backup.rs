@@ -51,7 +51,14 @@ async fn prune(dir: &Path, keep: usize) -> anyhow::Result<()> {
 
 /// Lance une sauvegarde chaque jour à l'heure donnée (UTC).
 /// Efface aussi les photos abandonnées (voir `posts::cleanup_orphan_photos`).
-pub fn spawn_daily(db: SqlitePool, dir: PathBuf, media_dir: PathBuf, hour_utc: u32, keep: usize) {
+pub fn spawn_daily(
+    db: SqlitePool,
+    dir: PathBuf,
+    media_dir: PathBuf,
+    upload_dir: PathBuf,
+    hour_utc: u32,
+    keep: usize,
+) {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(until_next(hour_utc)).await;
@@ -63,6 +70,10 @@ pub fn spawn_daily(db: SqlitePool, dir: PathBuf, media_dir: PathBuf, hour_utc: u
                 Ok(0) => {}
                 Ok(n) => tracing::info!("{n} orphan photos removed"),
                 Err(err) => tracing::error!("photo cleanup failed: {err:#}"),
+            }
+            let stale = crate::videos::cleanup_stale_uploads(&upload_dir);
+            if stale > 0 {
+                tracing::info!("{stale} abandoned video uploads removed");
             }
             // Évite de relancer deux fois dans la même minute.
             tokio::time::sleep(Duration::from_secs(90)).await;

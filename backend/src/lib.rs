@@ -9,6 +9,7 @@ pub mod photos;
 pub mod posts;
 pub mod settings;
 pub mod track;
+pub mod videos;
 pub mod web;
 
 use std::sync::Arc;
@@ -32,6 +33,8 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub login_limiter: Arc<RateLimiter>,
     pub track_cache: Arc<TrackCache>,
+    /// Sérialise les écritures des vidéos envoyées par morceaux.
+    pub upload_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl AppState {
@@ -42,6 +45,7 @@ impl AppState {
             // 10 échecs par quart d'heure, par IP et par identifiant.
             login_limiter: Arc::new(RateLimiter::new(10, Duration::from_secs(15 * 60))),
             track_cache: Arc::new(TrackCache::default()),
+            upload_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 }

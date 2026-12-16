@@ -17,6 +17,7 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
+use tower::ServiceExt;
 
 use crate::AppState;
 use crate::auth::AuthUser;
@@ -34,6 +35,7 @@ pub const MAX_CAPTION_CHARS: usize = 500;
 /// Routes réservées aux auteurs, sous /api/v1.
 pub fn api_router() -> Router<AppState> {
     Router::new()
+        .merge(crate::videos::api_router())
         .route(
             "/photos",
             post(upload_photo).layer(DefaultBodyLimit::max(photos::MAX_UPLOAD_BYTES)),
@@ -57,17 +59,24 @@ pub fn public_router() -> Router<AppState> {
 pub struct PhotoOut {
     pub id: i64,
     pub client_id: String,
+    /// « photo » ou « video ».
+    pub kind: String,
+    /// Image (pour une vidéo : son image d'aperçu).
     pub url: String,
     pub thumb_url: String,
+    pub video_url: Option<String>,
+    pub duration_ms: Option<i64>,
     pub width: i64,
     pub height: i64,
     pub caption: String,
 }
 
 #[derive(sqlx::FromRow)]
-struct PhotoRow {
+pub(crate) struct PhotoRow {
     id: i64,
     client_id: String,
+    kind: String,
+    duration_ms: Option<i64>,
     post_id: Option<i64>,
     file: String,
     width: i64,
@@ -80,6 +89,9 @@ impl From<PhotoRow> for PhotoOut {
         PhotoOut {
             id: r.id,
             client_id: r.client_id,
+            video_url: (r.kind == "video").then(|| photos::video_url(&r.file)),
+            duration_ms: r.duration_ms,
+            kind: r.kind,
             url: photos::large_url(&r.file),
             thumb_url: photos::thumb_url(&r.file),
             width: r.width,
@@ -89,9 +101,13 @@ impl From<PhotoRow> for PhotoOut {
     }
 }
 
-const PHOTO_COLUMNS: &str = "id, client_id, post_id, file, width, height, caption";
+const PHOTO_COLUMNS: &str =
+    "id, client_id, kind, duration_ms, post_id, file, width, height, caption";
 
-async fn photo_by_client_id(db: &SqlitePool, client_id: &str) -> sqlx::Result<Option<PhotoRow>> {
+pub(crate) async fn photo_by_client_id(
+    db: &SqlitePool,
+    client_id: &str,
+) -> sqlx::Result<Option<PhotoRow>> {
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {PHOTO_COLUMNS} FROM photos WHERE client_id = ?"
     )))
@@ -105,7 +121,7 @@ struct UploadQuery {
     client_id: String,
 }
 
-fn valid_client_id(id: &str) -> bool {
+pub(crate) fn valid_client_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && id
@@ -126,6 +142,9 @@ async fn upload_photo(
     // Déjà reçue (renvoi après une coupure) : rien à refaire.
     if let Some(existing) = photo_by_client_id(&state.db, &q.client_id).await? {
         return Ok(Json(existing.into()));
+    }
+    if body.len() > photos::MAX_UPLOAD_BYTES {
+        return Err(AppError::BadRequest("photo too large".into()));
     }
     if body.is_empty() {
         return Err(AppError::BadRequest("empty body".into()));
@@ -552,6 +571,7 @@ async fn public_posts(State(state): State<AppState>) -> AppResult<Response> {
                     "happened_at": r.happened_at,
                     "thumb": mine.first().map(|p| photos::thumb_url(&p.file)),
                     "photo_count": mine.len(),
+                    "has_video": mine.iter().any(|p| p.kind == "video"),
                 },
             })
         })
@@ -563,21 +583,28 @@ async fn public_posts(State(state): State<AppState>) -> AppResult<Response> {
         .into_response())
 }
 
-/// Fichiers photo. Leurs noms sont aléatoires (128 bits) : impossible de
-/// deviner celui d'une photo pas encore publiée.
-async fn media(State(state): State<AppState>, UrlPath(file): UrlPath<String>) -> Response {
+/// Fichiers photo et vidéo. Leurs noms sont aléatoires (128 bits) :
+/// impossible de deviner celui d'un post pas encore publié. Les requêtes
+/// partielles (Range) sont acceptées : indispensable pour avancer dans une
+/// vidéo, et exigé par Safari.
+async fn media(
+    State(state): State<AppState>,
+    UrlPath(file): UrlPath<String>,
+    req: axum::extract::Request,
+) -> Response {
     if !photos::is_valid_file_name(&file) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    match tokio::fs::read(state.config.media_dir().join(&file)).await {
-        Ok(data) => (
-            [
-                (axum::http::header::CONTENT_TYPE, "image/jpeg"),
-                (CACHE_CONTROL, "public, max-age=31536000, immutable"),
-            ],
-            data,
-        )
-            .into_response(),
-        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    let path = state.config.media_dir().join(&file);
+    let Ok(res) = tower_http::services::ServeFile::new(path)
+        .oneshot(req)
+        .await;
+    let mut res = res.map(axum::body::Body::new);
+    if res.status().is_success() || res.status() == StatusCode::PARTIAL_CONTENT {
+        res.headers_mut().insert(
+            CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("public, max-age=31536000, immutable"),
+        );
     }
+    res
 }

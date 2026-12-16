@@ -86,6 +86,14 @@ pub fn thumb_path(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{name}-s.jpg"))
 }
 
+pub fn video_path(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("{name}.mp4"))
+}
+
+pub fn video_url(name: &str) -> String {
+    format!("/media/{name}.mp4")
+}
+
 pub fn large_url(name: &str) -> String {
     format!("/media/{name}.jpg")
 }
@@ -110,7 +118,11 @@ pub fn save(dir: &Path, name: &str, p: &Processed) -> anyhow::Result<()> {
 }
 
 pub fn remove(dir: &Path, name: &str) {
-    for path in [large_path(dir, name), thumb_path(dir, name)] {
+    for path in [
+        large_path(dir, name),
+        thumb_path(dir, name),
+        video_path(dir, name),
+    ] {
         if let Err(e) = std::fs::remove_file(&path)
             && e.kind() != std::io::ErrorKind::NotFound
         {
@@ -120,12 +132,15 @@ pub fn remove(dir: &Path, name: &str) {
 }
 
 /// Vérifie un nom de fichier demandé dans /media/ (32 caractères hexa,
-/// éventuellement suivis de « -s », puis « .jpg »).
+/// puis « .jpg », « -s.jpg » ou « .mp4 »).
 pub fn is_valid_file_name(name: &str) -> bool {
-    let Some(stem) = name.strip_suffix(".jpg") else {
+    let stem = if let Some(stem) = name.strip_suffix(".mp4") {
+        stem
+    } else if let Some(stem) = name.strip_suffix(".jpg") {
+        stem.strip_suffix("-s").unwrap_or(stem)
+    } else {
         return false;
     };
-    let stem = stem.strip_suffix("-s").unwrap_or(stem);
     stem.len() == 32
         && stem
             .bytes()
@@ -193,5 +208,9 @@ mod tests {
         assert!(!is_valid_file_name("0123456789ABCDEF0123456789abcdef.jpg"));
         assert!(!is_valid_file_name("../etc/passwd"));
         assert!(!is_valid_file_name("0123456789abcdef0123456789abcdef.png"));
+        assert!(is_valid_file_name("0123456789abcdef0123456789abcdef.mp4"));
+        assert!(!is_valid_file_name(
+            "0123456789abcdef0123456789abcdef-s.mp4"
+        ));
     }
 }

@@ -102,6 +102,7 @@ struct JsTexts {
     by: &'static str,
     photos: &'static str,
     post_error: &'static str,
+    play_video: &'static str,
 }
 
 fn texts(lang: Lang) -> Texts {
@@ -123,6 +124,7 @@ fn texts(lang: Lang) -> Texts {
                 by: "par",
                 photos: "photos",
                 post_error: "Impossible d'afficher ce post pour le moment.",
+                play_video: "Lire la vidéo",
             },
         },
         Lang::En => Texts {
@@ -142,6 +144,7 @@ fn texts(lang: Lang) -> Texts {
                 by: "by",
                 photos: "photos",
                 post_error: "This post cannot be shown right now.",
+                play_video: "Play the video",
             },
         },
     }
@@ -179,8 +182,9 @@ struct MapPage {
 /// Politique de sécurité du contenu : seuls nos scripts s'exécutent ;
 /// les tuiles de carte viennent d'OpenFreeMap.
 const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-    img-src 'self' data: blob: https://tiles.openfreemap.org; \
+    img-src 'self' data: blob: https://tiles.openfreemap.org https://i.ytimg.com; \
     connect-src 'self' https://tiles.openfreemap.org; worker-src blob:; child-src blob:; \
+    frame-src https://www.youtube-nocookie.com; \
     font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 
 async fn root(headers: HeaderMap) -> Redirect {

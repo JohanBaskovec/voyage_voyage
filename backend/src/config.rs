@@ -91,6 +91,11 @@ impl Config {
         self.data_dir.join("backups")
     }
 
+    /// Vidéos en cours d'envoi.
+    pub fn upload_dir(&self) -> PathBuf {
+        self.data_dir.join("uploads")
+    }
+
     /// Photos redimensionnées.
     pub fn media_dir(&self) -> PathBuf {
         self.data_dir.join("media")

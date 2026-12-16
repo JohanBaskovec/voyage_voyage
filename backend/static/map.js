@@ -192,7 +192,7 @@
     var p = f.properties;
     var el = document.createElement('button');
     el.type = 'button';
-    el.className = 'post-marker' + (p.thumb ? '' : ' post-marker-text');
+    el.className = 'post-marker' + (p.thumb ? '' : ' post-marker-text') + (p.has_video ? ' has-video' : '');
     if (p.thumb) {
       var img = document.createElement('img');
       img.src = p.thumb;
@@ -266,7 +266,9 @@
     title.textContent = post.title;
     title.hidden = !post.title;
     // HTML produit et nettoyé par le serveur (voir markdown.rs).
-    document.getElementById('post-body').innerHTML = post.html;
+    var body = document.getElementById('post-body');
+    body.innerHTML = post.html;
+    body.querySelectorAll('.yt-play').forEach(function (b) { b.setAttribute('aria-label', T.play_video); });
     var site = document.querySelector('h1').textContent;
     document.title = post.title ? post.title + ' · ' + site : site;
 
@@ -286,6 +288,19 @@
       img.loading = 'lazy';
       img.decoding = 'async';
       btn.appendChild(img);
+      if (ph.kind === 'video') {
+        btn.classList.add('video');
+        btn.setAttribute('aria-label', T.play_video);
+        var play = document.createElement('span');
+        play.className = 'play';
+        btn.appendChild(play);
+        if (ph.duration_ms) {
+          var dur = document.createElement('span');
+          dur.className = 'duration';
+          dur.textContent = formatDuration(ph.duration_ms);
+          btn.appendChild(dur);
+        }
+      }
       btn.addEventListener('click', function () { openLightbox(ph); });
       fig.appendChild(btn);
       if (ph.caption) {
@@ -320,22 +335,67 @@
     else closePost(false);
   });
 
+  var lbImg = document.getElementById('lightbox-img');
+  var lbVideo = document.getElementById('lightbox-video');
+  var lbClose = document.getElementById('lightbox-close');
+  lbClose.textContent = '×';
+  lbClose.setAttribute('aria-label', T.close);
+
   function openLightbox(ph) {
-    var img = document.getElementById('lightbox-img');
-    img.src = ph.url;
-    img.alt = ph.caption || '';
+    var video = ph.kind === 'video';
+    lbImg.hidden = video;
+    lbVideo.hidden = !video;
+    if (video) {
+      lbVideo.poster = ph.url;
+      lbVideo.src = ph.video_url;
+      lbVideo.play().catch(function () {});
+      lbImg.removeAttribute('src');
+    } else {
+      lbImg.src = ph.url;
+      lbImg.alt = ph.caption || '';
+    }
     var cap = document.getElementById('lightbox-caption');
     cap.textContent = ph.caption || '';
     cap.hidden = !ph.caption;
     lightbox.hidden = false;
   }
 
-  lightbox.addEventListener('click', function () { lightbox.hidden = true; });
+  function closeLightbox() {
+    lightbox.hidden = true;
+    lbVideo.pause();
+    lbVideo.removeAttribute('src');
+    lbVideo.load();
+  }
+
+  // Un clic sur la vidéo sert à la piloter, pas à fermer.
+  lightbox.addEventListener('click', function (e) {
+    if (e.target !== lbVideo) closeLightbox();
+  });
   document.addEventListener('keydown', function (e) {
     if (e.key !== 'Escape') return;
-    if (!lightbox.hidden) lightbox.hidden = true;
+    if (!lightbox.hidden) closeLightbox();
     else closePost(true);
   });
+
+  // Vidéos YouTube : le lecteur n'est chargé qu'au clic.
+  document.getElementById('post-body').addEventListener('click', function (e) {
+    var btn = e.target.closest('.yt-play');
+    if (!btn) return;
+    var box = btn.parentNode;
+    var frame = document.createElement('iframe');
+    frame.src = 'https://www.youtube-nocookie.com/embed/' + encodeURIComponent(box.dataset.id) + '?autoplay=1&rel=0';
+    frame.title = 'YouTube';
+    frame.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen';
+    frame.allowFullscreen = true;
+    frame.referrerPolicy = 'strict-origin-when-cross-origin';
+    box.textContent = '';
+    box.appendChild(frame);
+  });
+
+  function formatDuration(ms) {
+    var s = Math.round(ms / 1000);
+    return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+  }
 
   // Ouvert sans attendre la carte (une fois toutes les variables prêtes).
   if (initialPost) {

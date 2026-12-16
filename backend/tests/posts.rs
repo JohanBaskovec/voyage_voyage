@@ -297,3 +297,113 @@ async fn editing_and_deleting_posts() {
     assert_eq!(removed, 2);
     assert_eq!(std::fs::read_dir(&media).unwrap().count(), 0);
 }
+
+fn put_chunk(token: &str, client_id: &str, offset: usize, bytes: &[u8]) -> Request<Body> {
+    Request::put(format!("/api/v1/videos/{client_id}?offset={offset}"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(Body::from(bytes.to_vec()))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn videos_are_uploaded_in_resumable_chunks() {
+    let (_, app, token) = setup().await;
+    // Faux MP4 : seule la boîte « ftyp » du début est vérifiée.
+    let mut video = vec![0, 0, 0, 0x18];
+    video.extend_from_slice(b"ftypisom");
+    video.extend((0..3_000_000u32).map(|i| (i % 251) as u8));
+    let chunks: Vec<&[u8]> = video.chunks(1_200_000).collect();
+    assert_eq!(chunks.len(), 3);
+
+    let (status, st) = send(&app, get("/api/v1/videos/vid-1", Some(&token))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(st, json!({"complete": false, "received": 0}));
+
+    let (status, st) = send(&app, put_chunk(&token, "vid-1", 0, chunks[0])).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(st["received"], 1_200_000);
+    // Le même morceau renvoyé après une coupure : refusé, avec la position où reprendre.
+    let (status, st) = send(&app, put_chunk(&token, "vid-1", 0, chunks[0])).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(st["received"], 1_200_000);
+    send(&app, put_chunk(&token, "vid-1", 1_200_000, chunks[1])).await;
+    let (_, st) = send(&app, put_chunk(&token, "vid-1", 2_400_000, chunks[2])).await;
+    assert_eq!(st["received"], video.len());
+
+    let finish = |poster: Vec<u8>| {
+        Request::post("/api/v1/videos/vid-1/finish?duration_ms=42000")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "image/jpeg")
+            .body(Body::from(poster))
+            .unwrap()
+    };
+    let (status, v) = send(&app, finish(jpeg(720, 1280))).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["kind"], "video");
+    assert_eq!(v["duration_ms"], 42000);
+    assert_eq!(
+        (v["width"].as_i64(), v["height"].as_i64()),
+        (Some(720), Some(1280))
+    );
+    // Idempotent.
+    let (_, again) = send(&app, finish(jpeg(10, 10))).await;
+    assert_eq!(again["id"], v["id"]);
+    let (_, st) = send(&app, get("/api/v1/videos/vid-1", Some(&token))).await;
+    assert_eq!(st["complete"], true);
+
+    let post = json!({
+        "client_id": "p-video", "title": "En vidéo", "lat": 45.0, "lon": 3.0,
+        "happened_at": now_ms() - 72 * H, "photos": [{"id": v["id"], "caption": "Les vagues"}]
+    });
+    let (_, saved) = send(&app, json_req("POST", "/api/v1/posts", Some(&token), post)).await;
+    let id = saved["id"].as_i64().unwrap();
+    let (_, public) = send(&app, get(&format!("/api/public/posts/{id}"), None)).await;
+    let video_url = public["photos"][0]["video_url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(video_url.ends_with(".mp4"));
+
+    // Lecture partielle, comme le fait un navigateur.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get(&video_url)
+                .header(header::RANGE, "bytes=100-199")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(res.headers()[header::CONTENT_TYPE], "video/mp4");
+    let part = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&part[..], &video[100..200]);
+    let (status, full) = raw(&app, get(&video_url, None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(full.len(), video.len());
+}
+
+#[tokio::test]
+async fn invalid_videos_are_rejected() {
+    let (_, app, token) = setup().await;
+    send(
+        &app,
+        put_chunk(&token, "vid-x", 0, b"definitely not a video"),
+    )
+    .await;
+    let (status, _) = send(
+        &app,
+        Request::post("/api/v1/videos/vid-x/finish")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::from(jpeg(10, 10)))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = send(&app, put_chunk(&token, "../../etc", 0, b"x")).await;
+    assert_ne!(status, StatusCode::OK);
+    let (status, _) = send(&app, get("/api/v1/videos/vid-x", None)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
