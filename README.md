@@ -1,0 +1,105 @@
+# Voyage Voyage
+
+Notre carnet de voyage à travers la France : une appli Android enregistre
+notre trajet, un serveur Rust le stocke, et un site public l'affiche sur une
+carte.
+
+```
+android/   Appli Android (Kotlin, Jetpack Compose)
+backend/   Serveur et site public (Rust : Axum, SQLite, MapLibre)
+deploy/    Fichiers d'installation sur le VPS (Caddy, systemd)
+```
+
+## Étape 1 : le suivi GPS et la carte (fait)
+
+**Appli Android**
+- Connexion avec identifiant et mot de passe, une seule fois. Le jeton est
+  chiffré par le Keystore du téléphone.
+- Enregistrement de la position en arrière-plan, écran éteint, avec trois
+  modes : *Économe* (≈ 250 m), *Normal* (≈ 100 m) et *Précis* (≈ 25 m).
+- Tout est d'abord stocké sur le téléphone (Room), puis envoyé au serveur dès
+  qu'il y a du réseau (WorkManager). Rien n'est perdu hors connexion.
+- Redémarrage automatique après un redémarrage du téléphone ou une mise à jour.
+- Liste des appareils connectés, avec déconnexion à distance si un téléphone
+  est perdu.
+- Aide pour les autorisations : position « Toujours », notifications,
+  exemption d'économie de batterie.
+
+**Serveur et site**
+- API pour l'appli : connexion, envoi des points (sans doublons), appareils.
+- Mots de passe hachés en Argon2id, jetons stockés sous forme d'empreinte
+  SHA-256, limite de 10 essais de connexion par quart d'heure.
+- Site public en français et en anglais : carte OpenStreetMap (tuiles
+  OpenFreeMap), trajet coloré du départ à aujourd'hui, kilomètres, jours de
+  route, dernière position connue.
+- **Délai de 48 h** avant publication, et **zones floues** jamais publiées.
+- Nettoyage du tracé : points imprécis, sauts GPS, bruit à l'arrêt,
+  simplification.
+- Sauvegarde quotidienne et cohérente de la base (`VACUUM INTO`).
+
+## Installer le serveur
+
+Voir [deploy/README.md](deploy/README.md).
+
+## Installer l'appli sur vos téléphones
+
+1. Sur GitHub, onglet **Actions**, workflow **Android** : ouvrez la dernière
+   exécution réussie et téléchargez l'artefact `voyage-apk`.
+2. Copiez l'APK sur le téléphone et ouvrez-le. Android demande d'autoriser
+   l'installation depuis cette source.
+3. Ouvrez l'appli, connectez-vous, puis suivez la carte « Pour un
+   enregistrement fiable ».
+
+### Clé de signature (à faire une fois)
+
+Android n'installe une mise à jour que si elle est signée avec **la même
+clé** que la version installée. Créez une clé une fois pour toutes :
+
+```bash
+keytool -genkeypair -keystore voyage.jks -alias voyage -keyalg RSA -keysize 4096 -validity 10000
+```
+
+Puis, dans les réglages du dépôt GitHub (*Settings → Secrets and variables →
+Actions*), ajoutez quatre secrets :
+
+| Secret | Valeur |
+|---|---|
+| `VOYAGE_KEYSTORE_BASE64` | le résultat de `base64 -w0 voyage.jks` |
+| `VOYAGE_KEYSTORE_PASSWORD` | le mot de passe du keystore |
+| `VOYAGE_KEY_ALIAS` | `voyage` |
+| `VOYAGE_KEY_PASSWORD` | le mot de passe de la clé |
+
+Gardez `voyage.jks` et ses mots de passe en lieu sûr (gestionnaire de mots de
+passe). Sans clé configurée, la CI produit un APK de debug, signé avec une clé
+qui change à chaque build : pratique pour essayer, pas pour le voyage.
+
+## Développement
+
+```bash
+cd backend
+cargo test
+cargo run -- user add johan --display-name Johan   # crée ./data/voyage.sqlite
+cargo run -- serve                                  # http://127.0.0.1:8080
+```
+
+```bash
+cd android
+./gradlew assembleDebug lintDebug
+```
+
+Le test `ApiClientContractTest` vérifie que l'appli et le serveur se
+comprennent. Il tourne contre un vrai serveur :
+
+```bash
+VOYAGE_TEST_SERVER=http://127.0.0.1:8080 VOYAGE_TEST_USER=johan VOYAGE_TEST_PASSWORD='...' ./gradlew testDebugUnitTest
+```
+
+La version de debug de l'appli (`fr.johanbaskovec.voyage.debug`) peut être
+installée à côté de la vraie et accepte un serveur en HTTP simple.
+
+## Prochaines étapes
+
+2. Publications : textes (Markdown) et photos placés sur la carte.
+3. Vidéos courtes, et vidéos YouTube intégrées.
+4. Invitations, commentaires et messages.
+5. Finitions : statistiques, carte des départements, notifications.

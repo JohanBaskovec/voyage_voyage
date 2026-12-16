@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="{{ lang }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>{{ site_title }} · {{ tagline }}</title>
+  <meta name="description" content="{{ tagline }}">
+  <meta name="theme-color" content="#fbf6ee">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="{{ site_title }}">
+  <meta property="og:description" content="{{ tagline }}">
+  <meta property="og:url" content="{{ base_url }}/{{ lang }}/">
+  <link rel="alternate" hreflang="fr" href="{{ base_url }}/fr/">
+  <link rel="alternate" hreflang="en" href="{{ base_url }}/en/">
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="{{ maplibre_css_url }}">
+  <link rel="stylesheet" href="{{ css_url }}">
+</head>
+<body>
+  <div id="map" role="region" aria-label="{{ tagline }}"></div>
+
+  <header class="card" id="card">
+    <div class="card-top">
+      <h1>{{ site_title }}</h1>
+      <a class="lang" href="/{{ other_lang }}/" hreflang="{{ other_lang }}" lang="{{ other_lang }}">{{ other_lang_label }}</a>
+    </div>
+    <p class="tagline">{{ tagline }}</p>
+
+    <dl class="stats" id="stats" hidden>
+      <div><dt>{{ km }}</dt><dd id="stat-km"></dd></div>
+      <div><dt>{{ days }}</dt><dd id="stat-days"></dd></div>
+      <div><dt>{{ since }}</dt><dd id="stat-since"></dd></div>
+    </dl>
+
+    <div class="legend" id="legend" hidden aria-hidden="true">
+      <span id="legend-start"></span><i></i><span id="legend-end"></span>
+    </div>
+
+    <p class="message" id="message" hidden></p>
+    <p class="delay">{{ delay_notice }}</p>
+  </header>
+
+  <script type="application/json" id="texts">{{ js_texts|safe }}</script>
+  <script src="{{ maplibre_js_url }}"></script>
+  <script src="{{ js_url }}"></script>
+</body>
+</html>

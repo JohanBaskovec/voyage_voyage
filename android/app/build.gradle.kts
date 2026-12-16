@@ -1,0 +1,95 @@
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.ksp)
+}
+
+// Clé de signature : variables d'environnement (CI) ou ~/.gradle/gradle.properties.
+// Toujours signer avec la même clé, sinon Android refuse d'installer les mises à jour.
+fun secret(name: String): String? =
+    System.getenv(name) ?: providers.gradleProperty(name).orNull
+
+val keystoreFile = secret("VOYAGE_KEYSTORE_FILE")
+
+android {
+    namespace = "fr.johanbaskovec.voyage"
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
+
+    defaultConfig {
+        applicationId = "fr.johanbaskovec.voyage"
+        minSdk = 26
+        targetSdk = 36
+        versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
+        versionName = "0.1.$versionCode"
+    }
+
+    signingConfigs {
+        if (keystoreFile != null) {
+            create("release") {
+                storeFile = file(keystoreFile)
+                storePassword = secret("VOYAGE_KEYSTORE_PASSWORD")
+                keyAlias = secret("VOYAGE_KEY_ALIAS")
+                keyPassword = secret("VOYAGE_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            // HTTP non chiffré autorisé en debug uniquement, pour tester un serveur local.
+            manifestPlaceholders["usesCleartextTraffic"] = "true"
+        }
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            manifestPlaceholders["usesCleartextTraffic"] = "false"
+            if (keystoreFile != null) signingConfig = signingConfigs.getByName("release")
+        }
+    }
+
+    buildFeatures {
+        compose = true
+    }
+
+    testOptions {
+        unitTests.all { test ->
+            // Test de contrat contre un vrai serveur (voir ApiClientContractTest).
+            listOf("VOYAGE_TEST_SERVER", "VOYAGE_TEST_USER", "VOYAGE_TEST_PASSWORD").forEach { name ->
+                System.getenv(name)?.let { value -> test.environment(name, value) }
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.activity.compose)
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.compose.ui)
+    implementation(libs.androidx.compose.ui.tooling.preview)
+    implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
+    implementation(libs.androidx.lifecycle.service)
+    implementation(libs.androidx.room.runtime)
+    implementation(libs.androidx.room.ktx)
+    ksp(libs.androidx.room.compiler)
+    implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.androidx.datastore.preferences)
+    implementation(libs.play.services.location)
+    implementation(libs.androidx.fragment.ktx)
+    implementation(libs.okhttp)
+    implementation(libs.kotlinx.serialization.json)
+    debugImplementation(libs.androidx.compose.ui.tooling)
+    testImplementation(libs.junit)
+}

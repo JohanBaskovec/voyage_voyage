@@ -1,0 +1,318 @@
+package fr.johanbaskovec.voyage.ui
+
+import android.text.format.DateUtils
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import fr.johanbaskovec.voyage.tracking.PermissionState
+import fr.johanbaskovec.voyage.tracking.TrackingMode
+import fr.johanbaskovec.voyage.ui.theme.StatNumber
+import kotlinx.coroutines.delay
+import java.util.Locale
+
+/** Actions déclenchées depuis l'écran d'accueil. */
+class HomeActions(
+    val onTrackingChange: (Boolean) -> Unit,
+    val onModeChange: (TrackingMode) -> Unit,
+    val onSyncNow: () -> Unit,
+    val onRequestLocation: () -> Unit,
+    val onRequestBackgroundLocation: () -> Unit,
+    val onRequestNotifications: () -> Unit,
+    val onRequestBatteryExemption: () -> Unit,
+    val onOpenAppSettings: () -> Unit,
+    val onOpenDevices: () -> Unit,
+    val onOpenSite: () -> Unit,
+    val onLogout: () -> Unit,
+)
+
+@Composable
+fun HomeScreen(
+    state: HomeState,
+    permissions: PermissionState,
+    actions: HomeActions,
+    modifier: Modifier = Modifier,
+) {
+    // Rafraîchit les « il y a 3 min » toutes les 30 secondes.
+    val now by produceState(System.currentTimeMillis()) {
+        while (true) {
+            delay(30_000)
+            value = System.currentTimeMillis()
+        }
+    }
+    var confirmLogout by remember { mutableStateOf(false) }
+    val s = state.settings
+
+    Column(
+        modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Column {
+            Text("Voyage Voyage", style = MaterialTheme.typography.headlineMedium)
+            Text(
+                "Connecté en tant que ${s.displayName ?: s.username}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        if (!permissions.allGood) {
+            PermissionsCard(permissions, actions)
+        }
+
+        TrackingCard(
+            enabled = s.trackingEnabled,
+            canTrack = permissions.canTrack,
+            mode = s.trackingMode,
+            onEnabledChange = actions.onTrackingChange,
+            onModeChange = actions.onModeChange,
+        )
+
+        StatusCard(state, now, actions.onSyncNow)
+
+        Text(
+            "Un seul téléphone doit enregistrer le trajet à la fois, sinon il apparaîtra en double.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = actions.onOpenSite) { Text("Voir le site") }
+            OutlinedButton(onClick = actions.onOpenDevices) { Text("Appareils") }
+        }
+        TextButton(onClick = { confirmLogout = true }) { Text("Se déconnecter") }
+    }
+
+    if (confirmLogout) {
+        AlertDialog(
+            onDismissRequest = { confirmLogout = false },
+            title = { Text("Se déconnecter ?") },
+            text = {
+                Text(
+                    buildString {
+                        append("L'enregistrement du trajet s'arrêtera sur ce téléphone.")
+                        if (state.pendingCount > 0) {
+                            append(" ${state.pendingCount} positions pas encore envoyées restent sur le téléphone ")
+                            append("et partiront à la prochaine connexion.")
+                        }
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmLogout = false
+                    actions.onLogout()
+                }) { Text("Se déconnecter") }
+            },
+            dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text("Annuler") } },
+        )
+    }
+}
+
+@Composable
+private fun TrackingCard(
+    enabled: Boolean,
+    canTrack: Boolean,
+    mode: TrackingMode,
+    onEnabledChange: (Boolean) -> Unit,
+    onModeChange: (TrackingMode) -> Unit,
+) {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Enregistrer le trajet", style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        when {
+                            !canTrack -> "Autorisez d'abord l'accès à la position."
+                            enabled -> "En cours, même écran éteint."
+                            else -> "En pause."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = enabled && canTrack, onCheckedChange = onEnabledChange, enabled = canTrack)
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                TrackingMode.entries.forEachIndexed { i, m ->
+                    SegmentedButton(
+                        selected = m == mode,
+                        onClick = { onModeChange(m) },
+                        shape = SegmentedButtonDefaults.itemShape(i, TrackingMode.entries.size),
+                    ) { Text(m.label()) }
+                }
+            }
+            Text(
+                mode.description(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+private fun TrackingMode.label() = when (this) {
+    TrackingMode.ECO -> "Économe"
+    TrackingMode.NORMAL -> "Normal"
+    TrackingMode.PRECISE -> "Précis"
+}
+
+private fun TrackingMode.description() = when (this) {
+    TrackingMode.ECO -> "Un point tous les 250 m environ. Idéal pour les longues journées loin d'une prise."
+    TrackingMode.NORMAL -> "Un point tous les 100 m environ. Le bon compromis pour la voiture, le train ou la ville."
+    TrackingMode.PRECISE -> "Un point tous les 25 m. Pour la randonnée ou le vélo, mais la batterie descend vite."
+}
+
+@Composable
+private fun StatusCard(state: HomeState, now: Long, onSyncNow: () -> Unit) {
+    val s = state.settings
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row {
+                Stat(state.recentCount.toString(), "points ces dernières 24 h", Modifier.weight(1f))
+                Stat(
+                    state.pendingCount.toString(),
+                    "en attente d'envoi",
+                    Modifier.weight(1f),
+                    highlight = state.pendingCount > 0,
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            InfoLine(
+                "Dernière position",
+                state.lastPoint?.let {
+                    "${relative(it.recordedAt, now)} · " +
+                        String.format(Locale.FRANCE, "%.4f, %.4f", it.lat, it.lon)
+                } ?: "aucune pour l'instant",
+            )
+            InfoLine("Dernier envoi", s.lastSyncAt?.let { relative(it, now) } ?: "jamais")
+            s.lastSyncError?.let {
+                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+            FilledTonalButton(onClick = onSyncNow) { Text("Envoyer maintenant") }
+        }
+    }
+}
+
+@Composable
+private fun Stat(value: String, label: String, modifier: Modifier = Modifier, highlight: Boolean = false) {
+    Column(modifier) {
+        Text(
+            value,
+            style = StatNumber,
+            color = if (highlight) MaterialTheme.colorScheme.secondary else Color.Unspecified,
+        )
+        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun InfoLine(label: String, value: String) {
+    Column {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.bodyLarge)
+    }
+}
+
+private fun relative(time: Long, now: Long): String =
+    if (now - time < DateUtils.MINUTE_IN_MILLIS) {
+        "à l'instant"
+    } else {
+        DateUtils.getRelativeTimeSpanString(time, now, DateUtils.MINUTE_IN_MILLIS).toString()
+    }
+
+@Composable
+private fun PermissionsCard(p: PermissionState, actions: HomeActions) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        ),
+    ) {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Pour un enregistrement fiable", style = MaterialTheme.typography.titleMedium)
+            if (!p.fineLocation) {
+                PermissionRow(
+                    "Accès à la position précise",
+                    "Indispensable pour enregistrer le trajet.",
+                    "Autoriser",
+                    actions.onRequestLocation,
+                )
+            } else if (!p.backgroundLocation) {
+                PermissionRow(
+                    "Position « Toujours autoriser »",
+                    "Pour continuer écran éteint et redémarrer après une extinction du téléphone. " +
+                        "Choisissez « Toujours autoriser » dans la page qui s'ouvre.",
+                    "Ouvrir",
+                    actions.onRequestBackgroundLocation,
+                )
+            }
+            if (!p.notifications) {
+                PermissionRow(
+                    "Notifications",
+                    "Pour voir que l'enregistrement est en cours.",
+                    "Autoriser",
+                    actions.onRequestNotifications,
+                )
+            }
+            if (!p.ignoringBatteryOptimizations) {
+                PermissionRow(
+                    "Pas d'économie de batterie pour Voyage",
+                    "Sinon, Android peut couper l'enregistrement au bout de quelques heures " +
+                        "(surtout sur Samsung et Xiaomi).",
+                    "Désactiver",
+                    actions.onRequestBatteryExemption,
+                )
+            }
+            TextButton(onClick = actions.onOpenAppSettings) { Text("Ouvrir les réglages de l'appli") }
+        }
+    }
+}
+
+@Composable
+private fun PermissionRow(title: String, text: String, button: String, onClick: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(text, style = MaterialTheme.typography.bodySmall)
+        }
+        Spacer(Modifier.width(12.dp))
+        FilledTonalButton(onClick = onClick) { Text(button) }
+    }
+    Spacer(Modifier.height(2.dp))
+}

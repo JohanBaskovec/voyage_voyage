@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Voyage</string>
+    <string name="channel_tracking">Enregistrement du trajet</string>
+    <string name="channel_tracking_description">Notification affichée pendant l\'enregistrement de la position</string>
+    <string name="notification_title">Trajet en cours d\'enregistrement</string>
+    <string name="notification_waiting">En attente du signal GPS…</string>
+    <string name="notification_last_point">Dernière position : %1$s</string>
+</resources>

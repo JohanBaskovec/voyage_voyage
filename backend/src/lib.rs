@@ -1,0 +1,60 @@
+pub mod api;
+pub mod auth;
+pub mod backup;
+pub mod config;
+pub mod db;
+pub mod error;
+pub mod track;
+pub mod web;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::http::HeaderValue;
+use axum::http::header::{REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS};
+use sqlx::SqlitePool;
+use tower_http::compression::CompressionLayer;
+use tower_http::set_header::SetResponseHeaderLayer;
+use tower_http::trace::TraceLayer;
+
+use crate::auth::RateLimiter;
+use crate::config::Config;
+use crate::web::TrackCache;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub db: SqlitePool,
+    pub config: Arc<Config>,
+    pub login_limiter: Arc<RateLimiter>,
+    pub track_cache: Arc<TrackCache>,
+}
+
+impl AppState {
+    pub fn new(db: SqlitePool, config: Config) -> Self {
+        AppState {
+            db,
+            config: Arc::new(config),
+            // 10 échecs par quart d'heure, par IP et par identifiant.
+            login_limiter: Arc::new(RateLimiter::new(10, Duration::from_secs(15 * 60))),
+            track_cache: Arc::new(TrackCache::default()),
+        }
+    }
+}
+
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .nest("/api/v1", api::router())
+        .merge(web::router())
+        .layer(SetResponseHeaderLayer::overriding(
+            X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            REFERRER_POLICY,
+            HeaderValue::from_static("strict-origin-when-cross-origin"),
+        ))
+        .layer(CompressionLayer::new())
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}

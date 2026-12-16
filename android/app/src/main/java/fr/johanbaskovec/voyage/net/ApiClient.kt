@@ -1,0 +1,131 @@
+package fr.johanbaskovec.voyage.net
+
+import fr.johanbaskovec.voyage.data.PointEntity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+@Serializable
+data class UserDto(
+    val id: Long,
+    val username: String,
+    @SerialName("display_name") val displayName: String,
+    val role: String,
+)
+
+@Serializable
+private data class LoginRequest(
+    val username: String,
+    val password: String,
+    @SerialName("device_name") val deviceName: String,
+)
+
+@Serializable
+data class LoginResponse(
+    val token: String,
+    @SerialName("device_id") val deviceId: Long,
+    val user: UserDto,
+)
+
+@Serializable
+data class DeviceDto(
+    val id: Long,
+    val name: String,
+    @SerialName("created_at") val createdAt: Long,
+    @SerialName("last_used_at") val lastUsedAt: Long? = null,
+    @SerialName("revoked_at") val revokedAt: Long? = null,
+    val current: Boolean = false,
+)
+
+@Serializable
+private data class DevicesResponse(val devices: List<DeviceDto>)
+
+@Serializable
+private data class PointDto(
+    @SerialName("client_id") val clientId: String,
+    @SerialName("recorded_at") val recordedAt: Long,
+    val lat: Double,
+    val lon: Double,
+    val accuracy: Float? = null,
+    val altitude: Double? = null,
+    val speed: Float? = null,
+    val bearing: Float? = null,
+)
+
+@Serializable
+private data class PointsRequest(val points: List<PointDto>)
+
+@Serializable
+data class PointsResponse(val received: Int, val inserted: Long)
+
+/** Erreur renvoyée par le serveur. */
+class ApiException(val status: Int, message: String) : IOException(message) {
+    val isUnauthorized get() = status == 401
+}
+
+/** Client de l'API du serveur (voir backend/src/api.rs). */
+class ApiClient {
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .build()
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        explicitNulls = false
+    }
+
+    private val jsonType = "application/json; charset=utf-8".toMediaType()
+
+    suspend fun login(server: String, username: String, password: String, deviceName: String): LoginResponse =
+        call(server, "login", null, json.encodeToString(LoginRequest(username, password, deviceName)))
+            .let { json.decodeFromString(it) }
+
+    suspend fun logout(server: String, token: String) {
+        call(server, "logout", token, "{}")
+    }
+
+    suspend fun devices(server: String, token: String): List<DeviceDto> =
+        json.decodeFromString<DevicesResponse>(call(server, "devices", token, null)).devices
+
+    suspend fun revokeDevice(server: String, token: String, id: Long) {
+        call(server, "devices/$id/revoke", token, "{}")
+    }
+
+    suspend fun uploadPoints(server: String, token: String, points: List<PointEntity>): PointsResponse {
+        val body = PointsRequest(
+            points.map {
+                PointDto(it.clientId, it.recordedAt, it.lat, it.lon, it.accuracy, it.altitude, it.speed, it.bearing)
+            },
+        )
+        return json.decodeFromString(call(server, "points", token, json.encodeToString(body)))
+    }
+
+    /** Appel HTTP : POST si [body] est donné, GET sinon. */
+    private suspend fun call(server: String, path: String, token: String?, body: String?): String =
+        withContext(Dispatchers.IO) {
+            val url = server.trimEnd('/') + "/api/v1/" + path
+            val builder = Request.Builder().url(url)
+            if (token != null) builder.header("Authorization", "Bearer $token")
+            if (body != null) builder.post(body.toRequestBody(jsonType))
+            http.newCall(builder.build()).execute().use { res ->
+                val text = res.body.string()
+                if (!res.isSuccessful) {
+                    val message = runCatching {
+                        json.decodeFromString<Map<String, String>>(text)["error"]
+                    }.getOrNull() ?: "HTTP ${res.code}"
+                    throw ApiException(res.code, message)
+                }
+                text
+            }
+        }
+}

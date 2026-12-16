@@ -1,0 +1,17 @@
+# Caddy obtient et renouvelle tout seul le certificat HTTPS (Let's Encrypt).
+# À copier dans /etc/caddy/Caddyfile, puis : sudo systemctl reload caddy
+voyage.johanbaskovec.fr {
+	encode zstd gzip
+
+	# Les photos et vidéos arriveront à l'étape 2 : on laisse de la marge.
+	request_body {
+		max_size 200MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+
+	reverse_proxy 127.0.0.1:8080
+}

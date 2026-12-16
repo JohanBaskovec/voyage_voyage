@@ -1,0 +1,98 @@
+package fr.johanbaskovec.voyage.sync
+
+import android.content.Context
+import android.util.Log
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import fr.johanbaskovec.voyage.container
+import fr.johanbaskovec.voyage.net.ApiException
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+/**
+ * Envoie au serveur les points pas encore synchronisés, par lots. Sans
+ * réseau, WorkManager attend qu'il revienne et réessaie tout seul.
+ */
+class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+
+    override suspend fun doWork(): Result {
+        val c = applicationContext.container
+        val settings = c.settings.current()
+        val token = c.tokens.get()
+        if (token == null || settings.username == null || settings.needsLogin) return Result.success()
+
+        val dao = c.database.points()
+        var total = 0
+        try {
+            while (true) {
+                val batch = dao.unsynced(BATCH_SIZE)
+                if (batch.isEmpty()) break
+                c.api.uploadPoints(settings.serverUrl, token, batch)
+                dao.markSynced(batch.map { it.clientId })
+                total += batch.size
+                if (batch.size < BATCH_SIZE) break
+            }
+        } catch (e: ApiException) {
+            Log.w(TAG, "sync failed: ${e.status} ${e.message}")
+            if (e.isUnauthorized) {
+                // Appareil révoqué ou jeton invalide : les points restent sur le
+                // téléphone et partiront après reconnexion.
+                c.settings.setNeedsLogin()
+                c.settings.setSyncResult(System.currentTimeMillis(), "Session expirée, reconnectez-vous.")
+                return Result.success()
+            }
+            c.settings.setSyncResult(System.currentTimeMillis(), "Erreur du serveur (${e.status}) : ${e.message}")
+            return if (e.status >= 500) Result.retry() else Result.failure()
+        } catch (e: IOException) {
+            Log.w(TAG, "sync failed: network", e)
+            c.settings.setSyncResult(System.currentTimeMillis(), "Pas de connexion au serveur.")
+            return Result.retry()
+        }
+
+        c.settings.setSyncResult(System.currentTimeMillis(), null)
+        dao.purgeSynced(System.currentTimeMillis() - KEEP_SYNCED_MS)
+        if (total > 0) Log.i(TAG, "uploaded $total points")
+        return Result.success()
+    }
+
+    private companion object {
+        const val TAG = "SyncWorker"
+        const val BATCH_SIZE = 500
+        /** Les points déjà envoyés sont gardés 30 jours sur le téléphone. */
+        const val KEEP_SYNCED_MS = 30L * 24 * 3600 * 1000
+    }
+}
+
+object SyncScheduler {
+    private const val PERIODIC = "sync-periodic"
+    private const val NOW = "sync-now"
+
+    private val constraints = Constraints.Builder()
+        .setRequiredNetworkType(NetworkType.CONNECTED)
+        .build()
+
+    /** Synchronisation toutes les 15 minutes (le minimum autorisé par Android). */
+    fun schedulePeriodic(context: Context) {
+        val request = PeriodicWorkRequestBuilder<SyncWorker>(15, TimeUnit.MINUTES)
+            .setConstraints(constraints)
+            .build()
+        WorkManager.getInstance(context)
+            .enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.KEEP, request)
+    }
+
+    /** Synchronisation dès que le réseau est disponible. */
+    fun syncNow(context: Context) {
+        val request = OneTimeWorkRequestBuilder<SyncWorker>()
+            .setConstraints(constraints)
+            .build()
+        WorkManager.getInstance(context)
+            .enqueueUniqueWork(NOW, ExistingWorkPolicy.KEEP, request)
+    }
+}
