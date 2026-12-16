@@ -59,9 +59,10 @@ clé** que la version installée. Le plus simple, depuis Termux ou un
 ordinateur (avec `gh` connecté, comme pour le serveur) :
 
 ```bash
-pkg install openjdk-21              # dans Termux uniquement
 bash android/signing-setup.sh
 ```
+
+Il n'utilise qu'OpenSSL, déjà présent dans Termux : pas besoin de Java.
 
 Le script crée la clé, remplit les quatre secrets GitHub et dépose une copie
 de sauvegarde (`voyage-keystore.txt`) à ranger, avec le mot de passe, dans
