@@ -2,25 +2,34 @@
   'use strict';
 
   var T = JSON.parse(document.getElementById('texts').textContent);
+  var LANG = document.body.dataset.lang || 'fr';
   var FRANCE = [[-5.2, 41.3], [9.6, 51.1]];
   var COLORS = ['#2a9d8f', '#e9c46a', '#e76f51'];
 
   var card = document.getElementById('card');
+  var panel = document.getElementById('post');
+  var lightbox = document.getElementById('lightbox');
 
-  // Le tracé est chargé en parallèle du fond de carte : les statistiques
-  // s'affichent même si les tuiles mettent du temps à venir.
-  var trackPromise = fetch('/api/public/track').then(function (r) {
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    return r.json();
+  function getJson(url) {
+    return fetch(url).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    });
+  }
+
+  // Le tracé et les posts sont chargés en parallèle du fond de carte : les
+  // statistiques s'affichent même si les tuiles mettent du temps à venir.
+  var trackPromise = getJson('/api/public/track');
+  var postsPromise = getJson('/api/public/posts').catch(function () {
+    return { features: [] };
   });
-
   trackPromise.then(showStats, function () { showMessage(T.error); });
 
   var map = new maplibregl.Map({
     container: 'map',
     style: 'https://tiles.openfreemap.org/styles/positron',
     bounds: FRANCE,
-    fitBoundsOptions: { padding: cardPadding() },
+    fitBoundsOptions: { padding: mapPadding() },
     attributionControl: { compact: true },
     dragRotate: false,
     pitchWithRotate: false
@@ -28,17 +37,41 @@
   map.touchZoomRotate.disableRotation();
   map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
 
+  // Post demandé par l'adresse (/fr/p/12), ouvert à la fin du script.
+  var initialPost = Number(document.body.dataset.openPost) || null;
+
   map.on('load', function () {
-    trackPromise.then(drawTrack).catch(function () {});
+    var track = trackPromise.then(drawTrack).catch(function () { return null; });
+    var posts = postsPromise.then(drawPosts);
+    Promise.all([track, posts]).then(function (r) {
+      var bounds = r[0] || new maplibregl.LngLatBounds();
+      var postFeatures = r[1];
+      postFeatures.forEach(function (f) { bounds.extend(f.geometry.coordinates); });
+      if (!r[0] && !postFeatures.length) {
+        showMessage(T.empty);
+        return;
+      }
+      if (initialPost) {
+        var f = postFeatures.find(function (p) { return p.properties.id === initialPost; });
+        if (f) {
+          map.jumpTo({ center: f.geometry.coordinates, zoom: 11, padding: mapPadding() });
+          return;
+        }
+      }
+      if (!bounds.isEmpty()) {
+        map.fitBounds(bounds, { padding: mapPadding(), maxZoom: 11, duration: 0 });
+      }
+    });
   });
 
+  // -------------------------------------------------------------------------
+  // Tracé
+
+  /** Dessine le tracé et renvoie son emprise (ou null s'il est vide). */
   function drawTrack(data) {
     var days = data.features.filter(function (f) { return f.properties.kind === 'day'; });
     var last = data.features.find(function (f) { return f.properties.kind === 'last'; });
-    if (!days.length && !last) {
-      showMessage(T.empty);
-      return;
-    }
+    if (!days.length && !last) return null;
 
     map.addSource('track', {
       type: 'geojson',
@@ -88,8 +121,7 @@
         .addTo(map)
         .togglePopup();
     }
-
-    map.fitBounds(bounds, { padding: cardPadding(), maxZoom: 11, duration: 0 });
+    return bounds;
   }
 
   function popupContent(recordedAt) {
@@ -102,6 +134,217 @@
     box.appendChild(when);
     return box;
   }
+
+  // -------------------------------------------------------------------------
+  // Marqueurs des posts, regroupés quand ils se chevauchent
+
+  var markers = {};
+
+  function drawPosts(data) {
+    var features = data.features || [];
+    if (!features.length) return features;
+    map.addSource('posts', {
+      type: 'geojson',
+      data: data,
+      cluster: true,
+      clusterRadius: 44,
+      clusterMaxZoom: 15,
+      // Vignette du groupe : celle du premier post qui en a une.
+      clusterProperties: {
+        thumb: [['coalesce', ['accumulated'], ['get', 'thumb']], ['get', 'thumb']]
+      }
+    });
+    // Couche invisible : nécessaire pour que la source soit calculée.
+    map.addLayer({
+      id: 'posts-anchor',
+      type: 'circle',
+      source: 'posts',
+      paint: { 'circle-radius': 0, 'circle-opacity': 0 }
+    });
+    map.on('render', syncMarkers);
+    syncMarkers();
+    return features;
+  }
+
+  function syncMarkers() {
+    if (!map.getSource('posts') || !map.isSourceLoaded('posts')) return;
+    var seen = {};
+    map.querySourceFeatures('posts').forEach(function (f) {
+      var p = f.properties;
+      var key = p.cluster ? 'c' + p.cluster_id : 'p' + p.id;
+      if (seen[key]) return;
+      seen[key] = true;
+      if (!markers[key]) {
+        markers[key] = new maplibregl.Marker({ element: markerElement(f) })
+          .setLngLat(f.geometry.coordinates)
+          .addTo(map);
+      }
+    });
+    Object.keys(markers).forEach(function (key) {
+      if (!seen[key]) {
+        markers[key].remove();
+        delete markers[key];
+      }
+    });
+  }
+
+  function markerElement(f) {
+    var p = f.properties;
+    var el = document.createElement('button');
+    el.type = 'button';
+    el.className = 'post-marker' + (p.thumb ? '' : ' post-marker-text');
+    if (p.thumb) {
+      var img = document.createElement('img');
+      img.src = p.thumb;
+      img.alt = '';
+      img.loading = 'lazy';
+      el.appendChild(img);
+    }
+    if (p.cluster) {
+      var count = document.createElement('span');
+      count.className = 'post-marker-count';
+      count.textContent = p.point_count;
+      el.appendChild(count);
+      el.setAttribute('aria-label', p.point_count + ' posts');
+      el.addEventListener('click', function (e) {
+        e.stopPropagation();
+        map.getSource('posts').getClusterExpansionZoom(p.cluster_id).then(function (zoom) {
+          map.easeTo({ center: f.geometry.coordinates, zoom: zoom + 0.5 });
+        });
+      });
+    } else {
+      el.setAttribute('aria-label', p.title || p.excerpt || '');
+      el.title = p.title || '';
+      el.addEventListener('click', function (e) {
+        e.stopPropagation();
+        openPost(p.id, { push: true, center: f.geometry.coordinates });
+      });
+    }
+    return el;
+  }
+
+  // -------------------------------------------------------------------------
+  // Panneau de lecture
+
+  var currentPost = null;
+  var longDate = new Intl.DateTimeFormat(T.locale, {
+    weekday: 'long', day: 'numeric', month: 'long', year: 'numeric'
+  });
+
+  var closeBtn = document.getElementById('post-close');
+  closeBtn.setAttribute('aria-label', T.close);
+  closeBtn.textContent = '×';
+  closeBtn.addEventListener('click', function () { closePost(true); });
+
+  function openPost(id, opts) {
+    currentPost = id;
+    if (opts.push) history.pushState({ post: id }, '', '/' + LANG + '/p/' + id);
+    panel.classList.add('loading');
+    panel.hidden = false;
+    document.body.classList.add('post-open');
+    if (opts.center) {
+      map.easeTo({ center: opts.center, padding: mapPadding(), duration: 600 });
+    }
+    getJson('/api/public/posts/' + id).then(function (post) {
+      if (currentPost !== id) return;
+      renderPost(post);
+      if (!opts.center && opts.push) {
+        map.easeTo({ center: [post.lon, post.lat], padding: mapPadding(), duration: 600 });
+      }
+    }, function () {
+      if (currentPost !== id) return;
+      renderError();
+    });
+  }
+
+  function renderPost(post) {
+    panel.classList.remove('loading');
+    document.getElementById('post-scroll').scrollTop = 0;
+    document.getElementById('post-meta').textContent =
+      longDate.format(new Date(post.happened_at)) + ' · ' + T.by + ' ' + post.author;
+    var title = document.getElementById('post-title');
+    title.textContent = post.title;
+    title.hidden = !post.title;
+    // HTML produit et nettoyé par le serveur (voir markdown.rs).
+    document.getElementById('post-body').innerHTML = post.html;
+    var site = document.querySelector('h1').textContent;
+    document.title = post.title ? post.title + ' · ' + site : site;
+
+    var gallery = document.getElementById('post-gallery');
+    gallery.textContent = '';
+    gallery.hidden = !post.photos.length;
+    gallery.classList.toggle('single', post.photos.length === 1);
+    post.photos.forEach(function (ph) {
+      var fig = document.createElement('figure');
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      var img = document.createElement('img');
+      img.src = ph.url;
+      img.alt = ph.caption || '';
+      img.width = ph.width;
+      img.height = ph.height;
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      btn.appendChild(img);
+      btn.addEventListener('click', function () { openLightbox(ph); });
+      fig.appendChild(btn);
+      if (ph.caption) {
+        var cap = document.createElement('figcaption');
+        cap.textContent = ph.caption;
+        fig.appendChild(cap);
+      }
+      gallery.appendChild(fig);
+    });
+  }
+
+  function renderError() {
+    panel.classList.remove('loading');
+    document.getElementById('post-gallery').hidden = true;
+    document.getElementById('post-meta').textContent = '';
+    document.getElementById('post-title').hidden = true;
+    document.getElementById('post-body').textContent = T.post_error;
+  }
+
+  function closePost(push) {
+    if (!currentPost) return;
+    currentPost = null;
+    panel.hidden = true;
+    document.body.classList.remove('post-open');
+    document.title = document.querySelector('h1').textContent;
+    if (push) history.pushState({}, '', '/' + LANG + '/');
+  }
+
+  window.addEventListener('popstate', function (e) {
+    var id = e.state && e.state.post;
+    if (id) openPost(id, { push: false });
+    else closePost(false);
+  });
+
+  function openLightbox(ph) {
+    var img = document.getElementById('lightbox-img');
+    img.src = ph.url;
+    img.alt = ph.caption || '';
+    var cap = document.getElementById('lightbox-caption');
+    cap.textContent = ph.caption || '';
+    cap.hidden = !ph.caption;
+    lightbox.hidden = false;
+  }
+
+  lightbox.addEventListener('click', function () { lightbox.hidden = true; });
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape') return;
+    if (!lightbox.hidden) lightbox.hidden = true;
+    else closePost(true);
+  });
+
+  // Ouvert sans attendre la carte (une fois toutes les variables prêtes).
+  if (initialPost) {
+    history.replaceState({ post: initialPost }, '');
+    openPost(initialPost, { push: false });
+  }
+
+  // -------------------------------------------------------------------------
+  // Carte d'information
 
   function relativeTime(ms) {
     var rtf = new Intl.RelativeTimeFormat(T.locale, { numeric: 'auto' });
@@ -137,14 +380,21 @@
     m.hidden = false;
   }
 
-  // Marge pour que le tracé ne passe pas sous la carte d'information.
-  function cardPadding() {
-    var r = card.getBoundingClientRect();
-    var pad = { top: 40, right: 40, bottom: 40, left: 40 };
-    if (window.innerWidth <= 600) {
-      pad.bottom = Math.min(window.innerHeight - r.top + 20, window.innerHeight * 0.6);
+  // Marges pour que le tracé ne passe pas sous la carte d'information ou
+  // sous le panneau d'un post.
+  function mapPadding() {
+    var pad = { top: 50, right: 50, bottom: 50, left: 50 };
+    var mobile = window.innerWidth <= 600;
+    var postOpen = document.body.classList.contains('post-open');
+    if (mobile) {
+      var r = (postOpen ? panel : card).getBoundingClientRect();
+      pad.bottom = Math.min(window.innerHeight - r.top + 40, window.innerHeight * 0.7);
     } else {
-      pad.left = Math.min(r.right + 30, window.innerWidth * 0.5);
+      var c = card.getBoundingClientRect();
+      pad.left = Math.min(c.right + 30, window.innerWidth * 0.4);
+      if (postOpen) {
+        pad.right = Math.min(window.innerWidth - panel.getBoundingClientRect().left + 30, window.innerWidth * 0.5);
+      }
     }
     return pad;
   }

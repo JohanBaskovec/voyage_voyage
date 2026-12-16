@@ -50,13 +50,19 @@ async fn prune(dir: &Path, keep: usize) -> anyhow::Result<()> {
 }
 
 /// Lance une sauvegarde chaque jour à l'heure donnée (UTC).
-pub fn spawn_daily(db: SqlitePool, dir: PathBuf, hour_utc: u32, keep: usize) {
+/// Efface aussi les photos abandonnées (voir `posts::cleanup_orphan_photos`).
+pub fn spawn_daily(db: SqlitePool, dir: PathBuf, media_dir: PathBuf, hour_utc: u32, keep: usize) {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(until_next(hour_utc)).await;
             match run_backup(&db, &dir, keep).await {
                 Ok(path) => tracing::info!("database backup written to {}", path.display()),
                 Err(err) => tracing::error!("database backup failed: {err:#}"),
+            }
+            match crate::posts::cleanup_orphan_photos(&db, &media_dir).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!("{n} orphan photos removed"),
+                Err(err) => tracing::error!("photo cleanup failed: {err:#}"),
             }
             // Évite de relancer deux fois dans la même minute.
             tokio::time::sleep(Duration::from_secs(90)).await;

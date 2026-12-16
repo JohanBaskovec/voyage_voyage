@@ -16,6 +16,7 @@ use serde_json::Value;
 use crate::AppState;
 use crate::db::now_ms;
 use crate::error::{AppError, AppResult};
+use crate::posts::{self, PublicPost};
 use crate::settings;
 use crate::track::{self, RawPoint, Zone};
 
@@ -24,6 +25,7 @@ pub fn router() -> Router<AppState> {
         .route("/", get(root))
         .route("/{lang}/", get(map_page))
         .route("/{lang}", get(lang_redirect))
+        .route("/{lang}/p/{id}", get(post_page))
         .route("/api/public/track", get(public_track))
         .route("/static/{*path}", get(static_file))
         .route("/healthz", get(|| async { "ok" }))
@@ -85,6 +87,7 @@ struct Texts {
     since: &'static str,
     delay_notice: &'static str,
     other_lang_label: &'static str,
+    untitled: &'static str,
     js: JsTexts,
 }
 
@@ -95,6 +98,10 @@ struct JsTexts {
     last_position: &'static str,
     empty: &'static str,
     error: &'static str,
+    close: &'static str,
+    by: &'static str,
+    photos: &'static str,
+    post_error: &'static str,
 }
 
 fn texts(lang: Lang) -> Texts {
@@ -106,11 +113,16 @@ fn texts(lang: Lang) -> Texts {
             since: "Départ le",
             delay_notice: "Par prudence, notre position est publiée avec {h} heures de décalage.",
             other_lang_label: "English",
+            untitled: "Un moment du voyage",
             js: JsTexts {
                 locale: "fr-FR",
                 last_position: "Nous étions ici",
                 empty: "Le voyage commence bientôt !",
                 error: "Impossible de charger le trajet pour le moment.",
+                close: "Fermer",
+                by: "par",
+                photos: "photos",
+                post_error: "Impossible d'afficher ce post pour le moment.",
             },
         },
         Lang::En => Texts {
@@ -120,11 +132,16 @@ fn texts(lang: Lang) -> Texts {
             since: "Set off on",
             delay_notice: "For our safety, our position is published with a {h}-hour delay.",
             other_lang_label: "Français",
+            untitled: "A moment of the journey",
             js: JsTexts {
                 locale: "en-GB",
                 last_position: "We were here",
                 empty: "The journey starts soon!",
                 error: "The route cannot be loaded right now.",
+                close: "Close",
+                by: "by",
+                photos: "photos",
+                post_error: "This post cannot be shown right now.",
             },
         },
     }
@@ -137,6 +154,12 @@ fn texts(lang: Lang) -> Texts {
 #[template(path = "map.html")]
 struct MapPage {
     lang: &'static str,
+    page_title: String,
+    description: String,
+    page_url: String,
+    og_image: Option<String>,
+    /// Post à ouvrir au chargement (page /{lang}/p/{id}).
+    open_post: Option<i64>,
     other_lang: &'static str,
     site_title: String,
     base_url: String,
@@ -173,17 +196,66 @@ async fn lang_redirect(Path(lang): Path<String>) -> AppResult<Redirect> {
 
 async fn map_page(State(state): State<AppState>, Path(lang): Path<String>) -> AppResult<Response> {
     let lang = Lang::parse(&lang).ok_or(AppError::NotFound)?;
+    render_map(&state, lang, None).await
+}
+
+async fn post_page(
+    State(state): State<AppState>,
+    Path((lang, id)): Path<(String, i64)>,
+) -> AppResult<Response> {
+    let lang = Lang::parse(&lang).ok_or(AppError::NotFound)?;
+    let post = posts::load_public_post(&state, id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    render_map(&state, lang, Some(post)).await
+}
+
+async fn render_map(state: &AppState, lang: Lang, post: Option<PublicPost>) -> AppResult<Response> {
     let t = texts(lang);
+    let base_url = state.config.base_url.trim_end_matches('/').to_owned();
+    let site_title = state.config.site_title.clone();
+    let (page_title, description, page_url, og_image, open_post) = match &post {
+        Some(p) => (
+            format!(
+                "{} · {site_title}",
+                if p.title.is_empty() {
+                    t.untitled
+                } else {
+                    &p.title
+                }
+            ),
+            if p.excerpt.is_empty() {
+                t.tagline.to_owned()
+            } else {
+                p.excerpt.clone()
+            },
+            format!("{base_url}/{}/p/{}", lang.code(), p.id),
+            p.photos.first().map(|ph| format!("{base_url}{}", ph.url)),
+            Some(p.id),
+        ),
+        None => (
+            format!("{site_title} · {}", t.tagline),
+            t.tagline.to_owned(),
+            format!("{base_url}/{}/", lang.code()),
+            None,
+            None,
+        ),
+    };
     let page = MapPage {
         lang: lang.code(),
+        page_title,
+        description,
+        page_url,
+        og_image,
+        open_post,
         other_lang: if lang == Lang::Fr { "en" } else { "fr" },
-        site_title: state.config.site_title.clone(),
-        base_url: state.config.base_url.trim_end_matches('/').to_owned(),
+        site_title,
+        base_url,
         tagline: t.tagline,
         km: t.km,
         days: t.days,
         since: t.since,
-        delay_notice: match settings::public_delay_hours(&state).await? {
+        delay_notice: match settings::public_delay_hours(state).await? {
             0 => String::new(),
             h => t.delay_notice.replace("{h}", &h.to_string()),
         },

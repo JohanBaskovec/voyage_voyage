@@ -4,6 +4,9 @@ pub mod backup;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod markdown;
+pub mod photos;
+pub mod posts;
 pub mod settings;
 pub mod track;
 pub mod web;
@@ -45,8 +48,9 @@ impl AppState {
 
 pub fn router(state: AppState) -> Router {
     Router::new()
-        .nest("/api/v1", api::router())
+        .nest("/api/v1", api::router().merge(posts::api_router()))
         .merge(web::router())
+        .merge(posts::public_router())
         .layer(SetResponseHeaderLayer::overriding(
             X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),

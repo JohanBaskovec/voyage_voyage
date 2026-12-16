@@ -91,10 +91,15 @@ impl Config {
         self.data_dir.join("backups")
     }
 
+    /// Photos redimensionnées.
+    pub fn media_dir(&self) -> PathBuf {
+        self.data_dir.join("media")
+    }
+
     /// Configuration pour les tests.
     pub fn for_tests() -> Self {
         Config {
-            data_dir: std::env::temp_dir(),
+            data_dir: std::env::temp_dir().join(format!("voyage-test-{}", uuid::Uuid::new_v4())),
             bind: "127.0.0.1:0".parse().unwrap(),
             base_url: "http://localhost".into(),
             site_title: "Voyage Voyage".into(),

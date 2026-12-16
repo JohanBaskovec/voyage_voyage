@@ -13,7 +13,9 @@ chrono-tz = "0.10.4"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 getrandom = "0.4.4"
 hex = "0.4.3"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 mime_guess = "2.0.5"
+pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 rpassword = "7.5.5"
 rust-embed = "8.14.0"
 serde = { version = "1.0.230", features = ["derive"] }
@@ -34,3 +36,9 @@ tower = { version = "0.5.3", features = ["util"] }
 lto = "thin"
 strip = true
 codegen-units = 1
+
+# Le traitement des photos est très lent sans optimisation, même en test.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3

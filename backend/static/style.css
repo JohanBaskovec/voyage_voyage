@@ -135,7 +135,6 @@ h1 {
 
 /* Dernière position publiée */
 .last-marker {
-  position: relative;
   width: 18px;
   height: 18px;
 }
@@ -162,6 +161,7 @@ h1 {
 }
 @media (prefers-reduced-motion: reduce) {
   .last-marker::after { animation: none; opacity: 0; }
+  .post-panel { animation: none; }
 }
 
 .maplibregl-popup-content {
@@ -176,6 +176,200 @@ h1 {
   font-family: var(--serif);
   font-size: 15px;
 }
+
+/* Marqueurs des posts */
+/* Pas de « position » ni de « transform » ici : MapLibre les utilise pour
+   placer le marqueur. */
+.post-marker {
+  width: 46px;
+  height: 46px;
+  padding: 0;
+  border: 3px solid #fff;
+  border-radius: 50%;
+  background: var(--teal);
+  box-shadow: 0 2px 8px rgba(31, 42, 48, 0.35);
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.post-marker:hover, .post-marker:focus-visible {
+  z-index: 2;
+  border-color: var(--sand);
+  box-shadow: 0 3px 12px rgba(31, 42, 48, 0.5);
+}
+.post-marker:focus-visible { outline: 3px solid var(--terracotta); outline-offset: 2px; }
+.post-marker img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+}
+/* Post sans photo : une petite plume */
+.post-marker-text {
+  width: 34px;
+  height: 34px;
+  background: var(--paper) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23e76f51' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 4c-6 0-11 4-13 11l-2 5M9 13c3 0 6-1 8-3M6 17c3 0 6-1 8-3'/%3E%3C/svg%3E") center / 18px no-repeat;
+}
+.post-marker-count {
+  position: absolute;
+  top: -6px;
+  right: -8px;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border: 2px solid #fff;
+  border-radius: 999px;
+  background: var(--terracotta);
+  color: #fff;
+  font: 600 12px/18px var(--sans);
+}
+
+/* Panneau d'un post */
+.post-panel {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  bottom: 16px;
+  width: 440px;
+  max-width: calc(100vw - 32px);
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  box-shadow: 0 10px 30px rgba(31, 42, 48, 0.18), 0 2px 6px rgba(31, 42, 48, 0.06);
+  overflow: hidden;
+  z-index: 3;
+  animation: panel-in 0.25s ease-out;
+}
+@keyframes panel-in {
+  from { opacity: 0; transform: translateX(20px); }
+}
+.post-panel.loading .post-scroll { opacity: 0.4; }
+.post-scroll {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  transition: opacity 0.2s;
+}
+.post-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 1;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(31, 42, 48, 0.55);
+  color: #fff;
+  font-size: 24px;
+  line-height: 36px;
+  cursor: pointer;
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+.post-close:hover, .post-close:focus-visible { background: rgba(31, 42, 48, 0.8); }
+
+.post-gallery {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  background: #e9e2d6;
+}
+.post-gallery figure {
+  flex: 0 0 auto;
+  margin: 0;
+  scroll-snap-align: start;
+  position: relative;
+}
+.post-gallery button {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+}
+.post-gallery img {
+  display: block;
+  height: 280px;
+  width: auto;
+  max-width: 400px;
+  object-fit: cover;
+}
+.post-gallery.single figure { flex: 1; }
+.post-gallery.single img { width: 100%; max-width: none; height: auto; max-height: 420px; }
+.post-gallery figcaption {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 18px 12px 8px;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.55));
+  color: #fff;
+  font-size: 12.5px;
+  pointer-events: none;
+}
+
+.post-text { padding: 20px 24px 28px; }
+.post-meta {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.post-meta::first-letter { text-transform: uppercase; }
+.post-text h2 {
+  margin: 6px 0 0;
+  font-family: var(--serif);
+  font-size: 27px;
+  font-weight: 600;
+  line-height: 1.15;
+}
+.post-body {
+  margin-top: 12px;
+  font-family: var(--serif);
+  font-size: 17.5px;
+  line-height: 1.6;
+  overflow-wrap: break-word;
+}
+.post-body > :first-child { margin-top: 0; }
+.post-body > :last-child { margin-bottom: 0; }
+.post-body p { margin: 0 0 0.9em; }
+.post-body h1, .post-body h2, .post-body h3 { font-size: 1.15em; margin: 1.3em 0 0.4em; }
+.post-body a { color: #1f7a6f; }
+.post-body blockquote {
+  margin: 1em 0;
+  padding-left: 14px;
+  border-left: 3px solid var(--sand);
+  color: var(--muted);
+  font-style: italic;
+}
+.post-body ul, .post-body ol { padding-left: 1.3em; }
+.post-body code { font-size: 0.85em; background: #efe8dc; padding: 1px 4px; border-radius: 4px; }
+.post-body hr { border: 0; border-top: 1px solid var(--line); margin: 1.5em 0; }
+
+/* Photo en grand */
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 20px;
+  background: rgba(15, 20, 24, 0.92);
+  cursor: zoom-out;
+}
+.lightbox img {
+  max-width: 100%;
+  max-height: calc(100% - 50px);
+  object-fit: contain;
+  border-radius: 4px;
+}
+.lightbox p { margin: 0; color: #eee; font-size: 14px; text-align: center; }
 
 /* Téléphone : la carte d'information passe en bas, plus compacte */
 @media (max-width: 600px) {
@@ -194,4 +388,27 @@ h1 {
   .stats dd { font-size: 20px; }
   .delay { margin-top: 10px; }
   .maplibregl-ctrl-bottom-right { bottom: 210px; }
+
+  .post-panel {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    max-width: none;
+    height: 78vh;
+    height: 78dvh;
+    border-radius: 18px 18px 0 0;
+    border-bottom: 0;
+    padding-bottom: env(safe-area-inset-bottom);
+    animation-name: sheet-in;
+  }
+  @keyframes sheet-in {
+    from { transform: translateY(40px); opacity: 0; }
+  }
+  .post-open .card { visibility: hidden; }
+  .post-gallery img { height: 240px; max-width: 85vw; }
+  .post-text { padding: 16px 18px 24px; }
+  .post-text h2 { font-size: 23px; }
+  .post-body { font-size: 16.5px; }
 }

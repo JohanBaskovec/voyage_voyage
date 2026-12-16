@@ -3,20 +3,24 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>{{ site_title }} · {{ tagline }}</title>
-  <meta name="description" content="{{ tagline }}">
+  <title>{{ page_title }}</title>
+  <meta name="description" content="{{ description }}">
   <meta name="theme-color" content="#fbf6ee">
-  <meta property="og:type" content="website">
-  <meta property="og:title" content="{{ site_title }}">
-  <meta property="og:description" content="{{ tagline }}">
-  <meta property="og:url" content="{{ base_url }}/{{ lang }}/">
+  <meta property="og:type" content="{% if open_post.is_some() %}article{% else %}website{% endif %}">
+  <meta property="og:site_name" content="{{ site_title }}">
+  <meta property="og:title" content="{{ page_title }}">
+  <meta property="og:description" content="{{ description }}">
+  <meta property="og:url" content="{{ page_url }}">
+  {% if let Some(img) = og_image %}<meta property="og:image" content="{{ img }}">
+  <meta name="twitter:card" content="summary_large_image">{% endif %}
+  <link rel="canonical" href="{{ page_url }}">
   <link rel="alternate" hreflang="fr" href="{{ base_url }}/fr/">
   <link rel="alternate" hreflang="en" href="{{ base_url }}/en/">
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="{{ maplibre_css_url }}">
   <link rel="stylesheet" href="{{ css_url }}">
 </head>
-<body>
+<body{% if let Some(id) = open_post %} data-open-post="{{ id }}"{% endif %} data-lang="{{ lang }}">
   <div id="map" role="region" aria-label="{{ tagline }}"></div>
 
   <header class="card" id="card">
@@ -39,6 +43,23 @@
     <p class="message" id="message" hidden></p>
     {% if !delay_notice.is_empty() %}<p class="delay">{{ delay_notice }}</p>{% endif %}
   </header>
+
+  <article class="post-panel" id="post" hidden aria-live="polite">
+    <button class="post-close" id="post-close" type="button"></button>
+    <div class="post-scroll" id="post-scroll">
+      <div class="post-gallery" id="post-gallery"></div>
+      <div class="post-text">
+        <p class="post-meta" id="post-meta"></p>
+        <h2 id="post-title"></h2>
+        <div class="post-body" id="post-body"></div>
+      </div>
+    </div>
+  </article>
+
+  <div class="lightbox" id="lightbox" hidden>
+    <img id="lightbox-img" alt="">
+    <p id="lightbox-caption"></p>
+  </div>
 
   <script type="application/json" id="texts">{{ js_texts|safe }}</script>
   <script src="{{ maplibre_js_url }}"></script>
