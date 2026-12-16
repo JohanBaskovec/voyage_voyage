@@ -48,7 +48,14 @@ case "$HOST_KEY" in
     *) die "empreinte SSH du VPS introuvable" ;;
 esac
 
-echo "==> Secrets GitHub"
+# GitHub Actions n'a pas d'IPv6 : on enregistre l'adresse IPv4 du VPS.
+IPV4=$(ssh "$TARGET" "ip -4 -o addr show scope global | awk '{ split(\$4, a, \"/\"); print a[1]; exit }'")
+case "$IPV4" in
+    *.*.*.*) HOST="$IPV4" ;;
+    *) echo "Attention : adresse IPv4 du VPS introuvable, on garde $HOST" >&2 ;;
+esac
+
+echo "==> Secrets GitHub (VPS : $HOST)"
 gh secret set VPS_HOST --body "$HOST"
 gh secret set VPS_SSH_PORT --body "$PORT"
 gh secret set VPS_HOST_KEY --body "$HOST_KEY"
