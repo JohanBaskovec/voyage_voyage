@@ -7,6 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
 import org.junit.Test
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.util.UUID
 
@@ -79,6 +80,32 @@ class ApiClientContractTest {
         assertTrue(api.posts(server, login.token).any { it.id == saved.id })
         api.deletePost(server, login.token, saved.id)
         assertTrue(api.posts(server, login.token).none { it.id == saved.id })
+
+        // Vidéo de 9 Mo (3 morceaux) dont le premier morceau est déjà arrivé,
+        // comme après une coupure : l'envoi doit reprendre au bon endroit.
+        val video = File.createTempFile("contract", ".mp4")
+        val bytes = ByteArray(9 * 1024 * 1024) { (it % 251).toByte() }
+        byteArrayOf(0, 0, 0, 0x18, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte())
+            .copyInto(bytes)
+        video.writeBytes(bytes)
+        val videoId = UUID.randomUUID().toString()
+        val firstChunk = okhttp3.Request.Builder()
+            .url("$server/api/v1/videos/$videoId?offset=0")
+            .header("Authorization", "Bearer ${login.token}")
+            .put(bytes.copyOf(4 * 1024 * 1024).toRequestBody())
+            .build()
+        okhttp3.OkHttpClient().newCall(firstChunk).execute().use { assertEquals(200, it.code) }
+        val uploaded = api.uploadVideo(server, login.token, videoId, video, jpeg, 42_000)
+        assertEquals("video", uploaded.kind)
+        assertEquals(42_000L, uploaded.durationMs)
+        assertTrue(uploaded.videoUrl!!.endsWith(".mp4"))
+        // Déjà complète : renvoie la même vidéo sans rien renvoyer.
+        assertEquals(uploaded.id, api.uploadVideo(server, login.token, videoId, video, jpeg, 42_000).id)
+        val served = okhttp3.OkHttpClient().newCall(
+            okhttp3.Request.Builder().url(server + uploaded.videoUrl).build(),
+        ).execute().use { it.body.bytes() }
+        assertTrue(served.contentEquals(bytes))
+        video.delete()
         jpeg.delete()
 
         val devices = api.devices(server, login.token)

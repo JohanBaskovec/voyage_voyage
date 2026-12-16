@@ -61,6 +61,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -162,7 +163,7 @@ fun PostEditorScreen(
             item {
                 Surface(
                     onClick = {
-                        pickPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        pickPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
                     },
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.secondaryContainer,
@@ -173,7 +174,12 @@ fun PostEditorScreen(
                         verticalArrangement = Arrangement.Center,
                     ) {
                         Icon(painterResource(R.drawable.ic_photo), contentDescription = null)
-                        Text("Photos", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 4.dp))
+                        Text(
+                            "Photos\net vidéos",
+                            style = MaterialTheme.typography.labelLarge,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
                     }
                 }
             }
@@ -190,6 +196,7 @@ fun PostEditorScreen(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant),
                     )
+                    if (photo.isVideo) VideoBadge(photo.durationMs, Modifier.align(Alignment.TopStart).padding(6.dp))
                     if (photo.caption.isNotBlank()) {
                         Text(
                             "Aa",
@@ -207,8 +214,21 @@ fun PostEditorScreen(
         }
         if (state.importing > 0) {
             Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
-                Text("Préparation de ${state.importing} photo(s)…", style = MaterialTheme.typography.bodySmall)
-                LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 4.dp))
+                val progress = state.videoProgress
+                if (progress != null) {
+                    Text(
+                        "Compression de la vidéo… $progress %" +
+                            if (state.importing > 1) " (encore ${state.importing - 1} ensuite)" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    LinearProgressIndicator(
+                        progress = { progress / 100f },
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    )
+                } else {
+                    Text("Préparation de ${state.importing} fichier(s)…", style = MaterialTheme.typography.bodySmall)
+                    LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 4.dp))
+                }
             }
         }
 
@@ -236,7 +256,7 @@ fun PostEditorScreen(
             )
             Text(
                 "Mise en forme : **gras**, *italique*, « - » en début de ligne pour une liste, « > » pour une citation. " +
-                    "Une ligne vide sépare les paragraphes.",
+                    "Une ligne vide sépare les paragraphes. Un lien YouTube seul sur sa ligne devient un lecteur vidéo.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -423,6 +443,12 @@ private fun PhotoDialog(
                         .aspectRatio(if (photo.width > 0 && photo.height > 0) photo.width.toFloat() / photo.height else 1.5f)
                         .clip(RoundedCornerShape(10.dp)),
                 )
+                if (photo.isVideo) {
+                    Text(
+                        "Vidéo" + (photo.durationMs?.let { " · " + formatDuration(it) } ?: ""),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
                 OutlinedTextField(
                     value = photo.caption,
                     onValueChange = onCaption,
@@ -472,6 +498,24 @@ private fun DateDialog(current: Long, onPick: (Long) -> Unit, onDismiss: () -> U
     ) {
         DatePicker(state = state)
     }
+}
+
+/** Pastille « ▶ 0:42 » sur l'aperçu d'une vidéo. */
+@Composable
+fun VideoBadge(durationMs: Long?, modifier: Modifier = Modifier) {
+    Text(
+        "▶" + (durationMs?.let { " " + formatDuration(it) } ?: ""),
+        style = MaterialTheme.typography.labelSmall,
+        color = androidx.compose.ui.graphics.Color.White,
+        modifier = modifier
+            .background(androidx.compose.ui.graphics.Color(0x99000000), RoundedCornerShape(6.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    )
+}
+
+fun formatDuration(ms: Long): String {
+    val s = (ms + 500) / 1000
+    return "%d:%02d".format(s / 60, s % 60)
 }
 
 // ---------------------------------------------------------------------------

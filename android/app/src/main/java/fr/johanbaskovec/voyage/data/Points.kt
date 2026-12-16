@@ -62,7 +62,7 @@ interface PointDao {
 
 @Database(
     entities = [PointEntity::class, PostEntity::class, PostPhotoEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -72,8 +72,18 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         fun create(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "voyage.db")
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
+
+        /** Version 3 : vidéos. */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `post_photos` ADD COLUMN `kind` TEXT NOT NULL DEFAULT 'photo'")
+                db.execSQL("ALTER TABLE `post_photos` ADD COLUMN `videoPath` TEXT")
+                db.execSQL("ALTER TABLE `post_photos` ADD COLUMN `videoUrl` TEXT")
+                db.execSQL("ALTER TABLE `post_photos` ADD COLUMN `durationMs` INTEGER")
+            }
+        }
 
         /** Version 2 : posts. Les points en attente d'envoi sont conservés. */
         val MIGRATION_1_2 = object : Migration(1, 2) {

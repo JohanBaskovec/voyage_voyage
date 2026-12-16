@@ -1,5 +1,6 @@
 package fr.johanbaskovec.voyage.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Embedded
 import androidx.room.Entity
@@ -42,13 +43,17 @@ data class PostEntity(
     val syncError: String? = null,
 )
 
+/** Une photo ou une vidéo d'un post. */
 @Entity(tableName = "post_photos", indices = [Index("postClientId")])
 data class PostPhotoEntity(
     @PrimaryKey val clientId: String,
     val postClientId: String,
     val position: Int,
     val caption: String = "",
-    /** Copie réduite sur le téléphone (null pour une photo reçue du serveur). */
+    /**
+     * Copie réduite sur le téléphone (null pour une photo reçue du serveur).
+     * Pour une vidéo : son image d'aperçu.
+     */
     val localPath: String? = null,
     val serverId: Long? = null,
     /** Chemins sur le serveur (/media/...). */
@@ -56,7 +61,26 @@ data class PostPhotoEntity(
     val thumbUrl: String? = null,
     val width: Int = 0,
     val height: Int = 0,
-)
+    /** « photo » ou « video ». */
+    @ColumnInfo(defaultValue = "photo") val kind: String = KIND_PHOTO,
+    /** Vidéo compressée sur le téléphone. */
+    val videoPath: String? = null,
+    val videoUrl: String? = null,
+    val durationMs: Long? = null,
+) {
+    val isVideo get() = kind == KIND_VIDEO
+
+    /** Efface les copies sur le téléphone. */
+    fun deleteFiles() {
+        PhotoFiles.delete(localPath)
+        PhotoFiles.delete(videoPath)
+    }
+
+    companion object {
+        const val KIND_PHOTO = "photo"
+        const val KIND_VIDEO = "video"
+    }
+}
 
 data class PostWithPhotos(
     @Embedded val post: PostEntity,
@@ -104,8 +128,11 @@ interface PostDao {
     @Query("DELETE FROM posts WHERE clientId = :clientId")
     suspend fun delete(clientId: String)
 
-    @Query("UPDATE post_photos SET serverId = :serverId, url = :url, thumbUrl = :thumbUrl WHERE clientId = :clientId")
-    suspend fun setPhotoUploaded(clientId: String, serverId: Long, url: String, thumbUrl: String)
+    @Query(
+        "UPDATE post_photos SET serverId = :serverId, url = :url, thumbUrl = :thumbUrl, videoUrl = :videoUrl " +
+            "WHERE clientId = :clientId",
+    )
+    suspend fun setPhotoUploaded(clientId: String, serverId: Long, url: String, thumbUrl: String, videoUrl: String?)
 
     @Query(
         "UPDATE posts SET serverId = :serverId, publicAt = :publicAt, authorName = :authorName, " +
@@ -117,11 +144,12 @@ interface PostDao {
     /** Photos envoyées depuis longtemps dont la copie locale peut être effacée. */
     @Query(
         "SELECT p.* FROM post_photos p JOIN posts q ON q.clientId = p.postClientId " +
-            "WHERE p.serverId IS NOT NULL AND p.localPath IS NOT NULL AND q.dirty = 0 AND q.updatedAt < :before",
+            "WHERE p.serverId IS NOT NULL AND (p.localPath IS NOT NULL OR p.videoPath IS NOT NULL) " +
+            "AND q.dirty = 0 AND q.updatedAt < :before",
     )
     suspend fun oldLocalPhotos(before: Long): List<PostPhotoEntity>
 
-    @Query("UPDATE post_photos SET localPath = NULL WHERE clientId = :clientId")
+    @Query("UPDATE post_photos SET localPath = NULL, videoPath = NULL WHERE clientId = :clientId")
     suspend fun clearLocalPath(clientId: String)
 
     @Query("UPDATE posts SET syncError = :error WHERE clientId = :clientId")

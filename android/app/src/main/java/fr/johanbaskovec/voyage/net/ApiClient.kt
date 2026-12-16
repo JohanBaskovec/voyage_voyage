@@ -13,6 +13,7 @@ import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
+import java.io.RandomAccessFile
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -85,11 +86,21 @@ private data class SiteSettingsRequest(
 data class PhotoDto(
     val id: Long,
     @SerialName("client_id") val clientId: String,
+    val kind: String = "photo",
     val url: String,
     @SerialName("thumb_url") val thumbUrl: String,
+    @SerialName("video_url") val videoUrl: String? = null,
+    @SerialName("duration_ms") val durationMs: Long? = null,
     val width: Int,
     val height: Int,
     val caption: String = "",
+)
+
+@Serializable
+private data class VideoStatusDto(
+    val complete: Boolean,
+    val received: Long = 0,
+    val video: PhotoDto? = null,
 )
 
 @Serializable
@@ -137,6 +148,9 @@ class ApiException(val status: Int, message: String) : IOException(message) {
     val isUnauthorized get() = status == 401
 }
 
+/** Taille des morceaux de vidéo : raisonnable même en 3G. */
+private const val VIDEO_CHUNK = 4 * 1024 * 1024
+
 /** Client de l'API du serveur (voir backend/src/api.rs). */
 class ApiClient {
     private val http = OkHttpClient.Builder()
@@ -153,6 +167,7 @@ class ApiClient {
 
     private val jsonType = "application/json; charset=utf-8".toMediaType()
     private val jpegType = "image/jpeg".toMediaType()
+    private val binaryType = "application/octet-stream".toMediaType()
 
     suspend fun login(server: String, username: String, password: String, deviceName: String): LoginResponse =
         call(server, "login", null, json.encodeToString(LoginRequest(username, password, deviceName)))
@@ -181,6 +196,50 @@ class ApiClient {
         json.decodeFromString(
             call(server, "photos?client_id=$clientId", token, file.asRequestBody(jpegType), "POST"),
         )
+
+    /**
+     * Envoie une vidéo par morceaux, en reprenant là où le serveur en est
+     * (après une coupure, rien n'est renvoyé deux fois), puis son aperçu.
+     */
+    suspend fun uploadVideo(
+        server: String,
+        token: String,
+        clientId: String,
+        video: File,
+        poster: File,
+        durationMs: Long?,
+    ): PhotoDto {
+        val path = "videos/$clientId"
+        var status = json.decodeFromString<VideoStatusDto>(call(server, path, token, null))
+        status.video?.let { return it }
+        val length = video.length()
+        var offset = status.received
+        withContext(Dispatchers.IO) {
+            RandomAccessFile(video, "r").use { file ->
+                val buffer = ByteArray(VIDEO_CHUNK)
+                while (offset < length) {
+                    file.seek(offset)
+                    val n = file.read(buffer, 0, minOf(VIDEO_CHUNK.toLong(), length - offset).toInt())
+                    if (n <= 0) throw IOException("lecture de la vidéo impossible")
+                    status = try {
+                        json.decodeFromString(
+                            call(server, "$path?offset=$offset", token, buffer.toRequestBody(binaryType, 0, n), "PUT"),
+                        )
+                    } catch (e: ApiException) {
+                        if (e.status != 409) throw e
+                        // Décalage (morceau déjà reçu) : on demande où reprendre.
+                        json.decodeFromString(call(server, path, token, null))
+                    }
+                    if (status.complete) break
+                    offset = status.received
+                }
+            }
+        }
+        val query = durationMs?.let { "?duration_ms=$it" } ?: ""
+        return json.decodeFromString(
+            call(server, "$path/finish$query", token, poster.asRequestBody(jpegType), "POST"),
+        )
+    }
 
     suspend fun posts(server: String, token: String): List<PostDto> =
         json.decodeFromString<PostsResponse>(call(server, "posts", token, null)).posts

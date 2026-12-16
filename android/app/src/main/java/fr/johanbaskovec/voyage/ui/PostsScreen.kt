@@ -122,6 +122,9 @@ private fun PostRow(item: PostWithPhotos, serverUrl: String, now: Long, onClick:
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
                     )
+                    if (item.photos.any { it.isVideo }) {
+                        VideoBadge(null, Modifier.align(Alignment.BottomEnd).padding(4.dp))
+                    }
                 } else {
                     Text("✎", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.secondary)
                 }
@@ -137,7 +140,10 @@ private fun PostRow(item: PostWithPhotos, serverUrl: String, now: Long, onClick:
                     buildString {
                         append(DateUtils.formatDateTime(LocalContext.current, p.happenedAt, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH))
                         p.authorName?.let { append(" · ").append(it) }
-                        if (item.photos.size > 1) append(" · ${item.photos.size} photos")
+                        val videos = item.photos.count { it.isVideo }
+                        val photos = item.photos.size - videos
+                        if (photos > 1 || (photos == 1 && videos > 0)) append(" · $photos photo${if (photos > 1) "s" else ""}")
+                        if (videos > 0) append(" · $videos vidéo${if (videos > 1) "s" else ""}")
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

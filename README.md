@@ -55,6 +55,20 @@ deploy/    Fichiers d'installation sur le VPS (Caddy, systemd)
 - Les photos sont dans `/var/lib/voyage/media` : pensez à les inclure dans
   vos copies, en plus de la base.
 
+## Étape 3 : les vidéos (fait)
+
+- Vidéos courtes (5 minutes au plus) ajoutées à un post comme les photos.
+  Le téléphone les compresse avant l'envoi : 720p, H.264 à 4 Mbit/s,
+  environ 30 Mo par minute, lisibles dans tous les navigateurs (les vidéos
+  HDR sont converties).
+- Envoi par morceaux de 4 Mo : après une coupure, l'envoi reprend là où il
+  s'était arrêté. Ça contourne aussi la limite de 100 Mo de Cloudflare.
+- Sur le site : vidéos dans la galerie avec leur durée, lecture dans la
+  visionneuse, possibilité d'avancer dans la vidéo (requêtes partielles,
+  indispensables pour Safari).
+- Vidéos longues : sur YouTube. Un lien YouTube seul sur sa ligne devient un
+  lecteur, chargé seulement quand on appuie dessus (youtube-nocookie.com).
+
 ## Installer le serveur
 
 Le serveur se déploie automatiquement sur le VPS via GitHub Actions. Pour
@@ -132,6 +146,5 @@ installée à côté de la vraie et accepte un serveur en HTTP simple.
 
 ## Prochaines étapes
 
-3. Vidéos courtes, et vidéos YouTube intégrées.
 4. Invitations, commentaires et messages.
 5. Finitions : statistiques, carte des départements, notifications.

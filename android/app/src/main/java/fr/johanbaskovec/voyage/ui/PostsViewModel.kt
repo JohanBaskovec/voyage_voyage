@@ -13,6 +13,8 @@ import fr.johanbaskovec.voyage.data.PhotoFiles
 import fr.johanbaskovec.voyage.data.PostEntity
 import fr.johanbaskovec.voyage.data.PostPhotoEntity
 import fr.johanbaskovec.voyage.data.PostWithPhotos
+import fr.johanbaskovec.voyage.data.VideoFiles
+import fr.johanbaskovec.voyage.data.VideoTooLongException
 import fr.johanbaskovec.voyage.sync.SyncScheduler
 import fr.johanbaskovec.voyage.tracking.PermissionState
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,7 +30,7 @@ import java.io.IOException
 import java.util.UUID
 import kotlin.coroutines.resume
 
-/** Une photo dans l'éditeur : copie locale et/ou photo déjà sur le serveur. */
+/** Une photo ou une vidéo dans l'éditeur : copie locale et/ou fichier déjà sur le serveur. */
 data class EditorPhoto(
     val clientId: String,
     val localPath: String?,
@@ -38,7 +40,18 @@ data class EditorPhoto(
     val width: Int,
     val height: Int,
     val caption: String = "",
-)
+    val kind: String = PostPhotoEntity.KIND_PHOTO,
+    val videoPath: String? = null,
+    val videoUrl: String? = null,
+    val durationMs: Long? = null,
+) {
+    val isVideo get() = kind == PostPhotoEntity.KIND_VIDEO
+
+    fun deleteFiles() {
+        PhotoFiles.delete(localPath)
+        PhotoFiles.delete(videoPath)
+    }
+}
 
 data class EditorState(
     val clientId: String,
@@ -52,6 +65,8 @@ data class EditorState(
     val publishNow: Boolean = false,
     val photos: List<EditorPhoto> = emptyList(),
     val importing: Int = 0,
+    /** Avancement de la compression de la vidéo en cours (0 à 100). */
+    val videoProgress: Int? = null,
     val error: String? = null,
     /** Fixé une fois le post enregistré : l'écran se ferme. */
     val saved: Boolean = false,
@@ -107,7 +122,10 @@ class PostsViewModel(app: Application) : AndroidViewModel(app) {
                 happenedAt = p.happenedAt,
                 publishNow = p.publishNow,
                 photos = item.photos.map {
-                    EditorPhoto(it.clientId, it.localPath, it.serverId, it.url, it.thumbUrl, it.width, it.height, it.caption)
+                    EditorPhoto(
+                        it.clientId, it.localPath, it.serverId, it.url, it.thumbUrl, it.width, it.height, it.caption,
+                        it.kind, it.videoPath, it.videoUrl, it.durationMs,
+                    )
                 },
             )
         }
@@ -119,7 +137,7 @@ class PostsViewModel(app: Application) : AndroidViewModel(app) {
         if (!state.saved) {
             viewModelScope.launch {
                 val kept = dao.photosOf(state.clientId).mapTo(HashSet()) { it.clientId }
-                state.photos.filter { it.clientId !in kept }.forEach { PhotoFiles.delete(it.localPath) }
+                state.photos.filter { it.clientId !in kept }.forEach { it.deleteFiles() }
             }
         }
         _editor.value = null
@@ -142,7 +160,16 @@ class PostsViewModel(app: Application) : AndroidViewModel(app) {
         s.copy(photos = s.photos.map { if (it.clientId == photoId) it.copy(caption = caption.take(500)) else it })
     }
 
-    fun removePhoto(photoId: String) = edit { s -> s.copy(photos = s.photos.filterNot { it.clientId == photoId }) }
+    fun removePhoto(photoId: String) {
+        val state = _editor.value ?: return
+        val photo = state.photos.find { it.clientId == photoId } ?: return
+        edit { s -> s.copy(photos = s.photos.filterNot { it.clientId == photoId }) }
+        // Ajoutée pendant cette modification : sa copie ne sert plus. Sinon,
+        // on attend l'enregistrement (l'utilisateur peut encore abandonner).
+        viewModelScope.launch {
+            if (dao.photosOf(state.clientId).none { it.clientId == photoId }) photo.deleteFiles()
+        }
+    }
 
     fun movePhotoFirst(photoId: String) = edit { s ->
         val photo = s.photos.find { it.clientId == photoId } ?: return@edit s
@@ -157,17 +184,36 @@ class PostsViewModel(app: Application) : AndroidViewModel(app) {
         edit { it.copy(importing = it.importing + chosen.size) }
         viewModelScope.launch {
             var failed = 0
+            var tooLong = 0
             for (uri in chosen) {
                 val id = UUID.randomUUID().toString()
                 try {
-                    val imported = PhotoFiles.import(getApplication(), uri, id)
+                    val (photo, takenAt) = if (VideoFiles.isVideo(getApplication(), uri)) {
+                        edit { if (it.clientId == state.clientId) it.copy(videoProgress = 0) else it }
+                        val v = VideoFiles.import(getApplication(), uri, id) { p ->
+                            _editor.update { if (it?.clientId == state.clientId) it.copy(videoProgress = p) else it }
+                        }
+                        EditorPhoto(
+                            id, v.poster.path, null, null, null, v.width, v.height,
+                            kind = PostPhotoEntity.KIND_VIDEO, videoPath = v.video.path, durationMs = v.durationMs,
+                        ) to v.takenAt
+                    } else {
+                        val imported = PhotoFiles.import(getApplication(), uri, id)
+                        EditorPhoto(id, imported.file.path, null, null, null, imported.width, imported.height) to
+                            imported.takenAt
+                    }
+                    var added = false
                     edit { s ->
                         if (s.clientId != state.clientId) return@edit s
-                        val photo = EditorPhoto(id, imported.file.path, null, null, null, imported.width, imported.height)
+                        added = true
                         // Nouveau post sans photo : la date de la première photo devient celle du post.
-                        val date = if (s.isNew && s.photos.isEmpty()) imported.takenAt ?: s.happenedAt else s.happenedAt
+                        val date = if (s.isNew && s.photos.isEmpty()) takenAt ?: s.happenedAt else s.happenedAt
                         s.copy(photos = s.photos + photo, happenedAt = date)
                     }
+                    // Éditeur fermé entre-temps : la copie ne sert plus.
+                    if (!added) photo.deleteFiles()
+                } catch (e: VideoTooLongException) {
+                    tooLong++
                 } catch (e: IOException) {
                     Log.w("PostsViewModel", "import failed", e)
                     failed++
@@ -175,11 +221,22 @@ class PostsViewModel(app: Application) : AndroidViewModel(app) {
                     Log.w("PostsViewModel", "import refused", e)
                     failed++
                 } finally {
-                    edit { if (it.clientId == state.clientId) it.copy(importing = it.importing - 1) else it }
+                    _editor.update {
+                        if (it?.clientId == state.clientId) it.copy(importing = it.importing - 1, videoProgress = null) else it
+                    }
                 }
             }
-            if (failed > 0) edit { it.copy(error = "$failed photo(s) n'ont pas pu être ajoutées.") }
-            if (uris.size > room) edit { it.copy(error = "30 photos au maximum par post.") }
+            val errors = buildList {
+                if (failed > 0) add("$failed fichier(s) n'ont pas pu être ajoutés.")
+                if (tooLong > 0) {
+                    add(
+                        "Les vidéos de plus de 5 minutes ne sont pas acceptées : mettez-les sur YouTube " +
+                            "et collez le lien seul sur une ligne du texte, il deviendra un lecteur.",
+                    )
+                }
+                if (uris.size > room) add("30 photos et vidéos au maximum par post.")
+            }
+            if (errors.isNotEmpty()) _editor.update { it?.copy(error = errors.joinToString("\n\n")) }
         }
     }
 
@@ -215,11 +272,15 @@ class PostsViewModel(app: Application) : AndroidViewModel(app) {
                     thumbUrl = ph.thumbUrl,
                     width = ph.width,
                     height = ph.height,
+                    kind = ph.kind,
+                    videoPath = ph.videoPath,
+                    videoUrl = ph.videoUrl,
+                    durationMs = ph.durationMs,
                 )
             }
             dao.save(post, photos)
             previous.filter { old -> photos.none { it.clientId == old.clientId } }
-                .forEach { PhotoFiles.delete(it.localPath) }
+                .forEach { it.deleteFiles() }
             SyncScheduler.syncAfterEdit(getApplication())
             edit { it.copy(saved = true) }
         }
@@ -230,7 +291,7 @@ class PostsViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val existing = dao.get(s.clientId)?.post
             if (existing?.serverId == null) {
-                dao.photosOf(s.clientId).forEach { PhotoFiles.delete(it.localPath) }
+                dao.photosOf(s.clientId).forEach { it.deleteFiles() }
                 dao.deletePhotosOf(s.clientId)
                 dao.delete(s.clientId)
             } else {
