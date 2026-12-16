@@ -39,7 +39,9 @@ deploy/    Fichiers d'installation sur le VPS (Caddy, systemd)
 
 ## Installer le serveur
 
-Voir [deploy/README.md](deploy/README.md).
+Le serveur se déploie automatiquement sur le VPS via GitHub Actions. Pour
+l'installation initiale (une seule fois), voir
+[deploy/README.md](deploy/README.md).
 
 ## Installer l'appli sur vos téléphones
 

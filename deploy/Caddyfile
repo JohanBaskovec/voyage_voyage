@@ -1,5 +1,6 @@
+# Bloc à ajouter à /etc/caddy/Caddyfile (sans toucher aux autres sites).
 # Caddy obtient et renouvelle tout seul le certificat HTTPS (Let's Encrypt).
-# À copier dans /etc/caddy/Caddyfile, puis : sudo systemctl reload caddy
+# Puis : sudo systemctl reload caddy
 voyage.johanbaskovec.fr {
 	encode zstd gzip
 
@@ -13,5 +14,5 @@ voyage.johanbaskovec.fr {
 		-Server
 	}
 
-	reverse_proxy 127.0.0.1:8080
+	reverse_proxy 127.0.0.1:8471
 }
