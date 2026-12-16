@@ -37,6 +37,24 @@ deploy/    Fichiers d'installation sur le VPS (Caddy, systemd)
   simplification.
 - Sauvegarde quotidienne et cohérente de la base (`VACUUM INTO`).
 
+## Étape 2 : les posts (fait)
+
+- Dans l'appli, « Écrire un post » : photos (jusqu'à 30), titre, texte avec
+  une barre de mise en forme (gras, italique, titre, liste, citation, lien),
+  lieu choisi en déplaçant une carte sous une épingle, date, et « publier tout
+  de suite » pour passer outre le délai.
+- Tout est enregistré sur le téléphone d'abord, puis envoyé dès qu'il y a du
+  réseau. Les posts de l'autre téléphone apparaissent aussi, et chacun peut
+  corriger ceux de l'autre.
+- Photos réduites sur le téléphone (2560 px) puis sur le serveur (2048 px et
+  vignette), remises à l'endroit, **sans métadonnées** : la position GPS
+  cachée dans les photos n'est jamais publiée.
+- Sur le site : vignettes sur la carte, regroupées quand elles se
+  chevauchent ; panneau de lecture avec galerie et photo en grand ; chaque
+  post a son lien (`/fr/p/12`) avec aperçu pour WhatsApp et compagnie.
+- Les photos sont dans `/var/lib/voyage/media` : pensez à les inclure dans
+  vos copies, en plus de la base.
+
 ## Installer le serveur
 
 Le serveur se déploie automatiquement sur le VPS via GitHub Actions. Pour
@@ -114,7 +132,6 @@ installée à côté de la vraie et accepte un serveur en HTTP simple.
 
 ## Prochaines étapes
 
-2. Publications : textes (Markdown) et photos placés sur la carte.
 3. Vidéos courtes, et vidéos YouTube intégrées.
 4. Invitations, commentaires et messages.
 5. Finitions : statistiques, carte des départements, notifications.

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -29,6 +30,7 @@ import fr.johanbaskovec.voyage.ui.theme.VoyageTheme
 
 class MainActivity : ComponentActivity() {
     private val vm: MainViewModel by viewModels()
+    private val postsVm: PostsViewModel by viewModels()
 
     private val locationPermission =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -47,7 +49,15 @@ class MainActivity : ComponentActivity() {
             VoyageTheme {
                 val settings by vm.settings.collectAsStateWithLifecycle()
                 val permissions by vm.permissions.collectAsStateWithLifecycle()
-                var showDevices by rememberSaveable { mutableStateOf(false) }
+                // Écran affiché : home, devices, posts ou editor.
+                var screen by rememberSaveable { mutableStateOf("home") }
+                // Post ouvert dans l'éditeur (null : nouveau post).
+                var editing by rememberSaveable { mutableStateOf<String?>(null) }
+                fun openEditor(clientId: String?) {
+                    editing = clientId
+                    postsVm.open(clientId)
+                    screen = "editor"
+                }
 
                 // Les autorisations ont pu changer dans les réglages du téléphone.
                 LifecycleResumeEffect(Unit) {
@@ -69,15 +79,58 @@ class MainActivity : ComponentActivity() {
                                     onLogin = vm::login,
                                 )
                             }
-                            showDevices -> {
+                            screen == "devices" -> {
                                 val devices by vm.devices.collectAsStateWithLifecycle()
-                                BackHandler { showDevices = false }
+                                BackHandler { screen = "home" }
                                 DevicesScreen(
                                     state = devices,
                                     onLoad = vm::loadDevices,
                                     onRevoke = vm::revokeDevice,
-                                    onBack = { showDevices = false },
+                                    onBack = { screen = "home" },
                                 )
+                            }
+                            screen == "posts" -> {
+                                val posts by postsVm.posts.collectAsStateWithLifecycle()
+                                BackHandler { screen = "home" }
+                                PostsScreen(
+                                    state = posts,
+                                    onOpen = { openEditor(it) },
+                                    onNew = { openEditor(null) },
+                                    onRetry = postsVm::retrySync,
+                                    onBack = { screen = "home" },
+                                )
+                            }
+                            screen == "editor" -> {
+                                val editor by postsVm.editor.collectAsStateWithLifecycle()
+                                val posts by postsVm.posts.collectAsStateWithLifecycle()
+                                val publication by vm.publication.collectAsStateWithLifecycle()
+                                // Après une mort du processus, l'éditeur est rouvert.
+                                LaunchedEffect(Unit) { if (postsVm.editor.value == null) postsVm.open(editing) }
+                                editor?.let { state ->
+                                    PostEditorScreen(
+                                        state = state,
+                                        serverUrl = posts.serverUrl,
+                                        delayHours = publication.hours,
+                                        actions = EditorActions(
+                                            onTitle = postsVm::setTitle,
+                                            onBody = postsVm::setBody,
+                                            onPublishNow = postsVm::setPublishNow,
+                                            onDate = postsVm::setHappenedAt,
+                                            onPlace = postsVm::setPlace,
+                                            onAddPhotos = postsVm::addPhotos,
+                                            onCaption = postsVm::setCaption,
+                                            onRemovePhoto = postsVm::removePhoto,
+                                            onPhotoFirst = postsVm::movePhotoFirst,
+                                            onSave = postsVm::save,
+                                            onDelete = postsVm::delete,
+                                            onDismissError = postsVm::dismissError,
+                                            onClose = {
+                                                postsVm.close()
+                                                screen = "posts"
+                                            },
+                                        ),
+                                    )
+                                }
                             }
                             else -> {
                                 val home by vm.home.collectAsStateWithLifecycle()
@@ -101,7 +154,9 @@ class MainActivity : ComponentActivity() {
                                         onRequestNotifications = ::requestNotifications,
                                         onRequestBatteryExemption = ::requestBatteryExemption,
                                         onOpenAppSettings = ::openAppSettings,
-                                        onOpenDevices = { showDevices = true },
+                                        onOpenDevices = { screen = "devices" },
+                                        onOpenPosts = { screen = "posts" },
+                                        onNewPost = { openEditor(null) },
                                         onOpenSite = { openUrl(s.serverUrl) },
                                         onLogout = vm::logout,
                                     ),

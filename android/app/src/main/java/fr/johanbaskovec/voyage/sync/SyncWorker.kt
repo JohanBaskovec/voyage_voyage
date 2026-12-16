@@ -17,8 +17,9 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /**
- * Envoie au serveur les points pas encore synchronisés, par lots. Sans
- * réseau, WorkManager attend qu'il revienne et réessaie tout seul.
+ * Envoie au serveur les points pas encore synchronisés, par lots, puis
+ * synchronise les posts. Sans réseau, WorkManager attend qu'il revienne et
+ * réessaie tout seul.
  */
 class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
 
@@ -39,6 +40,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 total += batch.size
                 if (batch.size < BATCH_SIZE) break
             }
+            PostSync.run(c, settings.serverUrl, token)
         } catch (e: ApiException) {
             Log.w(TAG, "sync failed: ${e.status} ${e.message}")
             if (e.isUnauthorized) {
@@ -73,6 +75,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
 object SyncScheduler {
     private const val PERIODIC = "sync-periodic"
     private const val NOW = "sync-now"
+    private const val USER = "sync-user"
 
     private val constraints = Constraints.Builder()
         .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -94,5 +97,17 @@ object SyncScheduler {
             .build()
         WorkManager.getInstance(context)
             .enqueueUniqueWork(NOW, ExistingWorkPolicy.KEEP, request)
+    }
+
+    /**
+     * Après une action de l'utilisateur (post enregistré ou supprimé) : si
+     * une synchronisation tourne déjà, une autre suit, pour ne rien rater.
+     */
+    fun syncAfterEdit(context: Context) {
+        val request = OneTimeWorkRequestBuilder<SyncWorker>()
+            .setConstraints(constraints)
+            .build()
+        WorkManager.getInstance(context)
+            .enqueueUniqueWork(USER, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
     }
 }

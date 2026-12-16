@@ -7,6 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
 import org.junit.Test
+import java.io.File
 import java.util.UUID
 
 /**
@@ -58,6 +59,27 @@ class ApiClientContractTest {
         } catch (e: ApiException) {
             assertEquals(400, e.status)
         }
+
+        // Photo, puis post qui la cite, puis suppression.
+        val jpeg = File.createTempFile("contract", ".jpg")
+        val image = java.awt.image.BufferedImage(640, 480, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        javax.imageio.ImageIO.write(image, "jpg", jpeg)
+        val photoId = UUID.randomUUID().toString()
+        val photo = api.uploadPhoto(server, login.token, photoId, jpeg)
+        assertEquals(photoId, photo.clientId)
+        assertEquals(640, photo.width)
+        val postId = UUID.randomUUID().toString()
+        val saved = api.savePost(
+            server,
+            login.token,
+            PostInDto(postId, "Titre", "**Texte**", 45.0, 3.0, System.currentTimeMillis(), false, listOf(PhotoRefDto(photo.id, "légende"))),
+        )
+        assertEquals(postId, saved.clientId)
+        assertEquals("légende", saved.photos.single().caption)
+        assertTrue(api.posts(server, login.token).any { it.id == saved.id })
+        api.deletePost(server, login.token, saved.id)
+        assertTrue(api.posts(server, login.token).none { it.id == saved.id })
+        jpeg.delete()
 
         val devices = api.devices(server, login.token)
         assertTrue(devices.any { it.current && it.id == login.deviceId && it.name == "contract-test" })

@@ -23,7 +23,9 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
-        versionName = "0.1.$versionCode"
+        versionName = "0.2.$versionCode"
+        // Bibliothèques natives de la carte : seulement pour les téléphones ARM.
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
     signingConfigs {
@@ -56,6 +58,11 @@ android {
         compose = true
     }
 
+    lint {
+        // Règle apportée par une dépendance (Timber), que l'appli n'utilise pas.
+        disable += "LogNotTimber"
+    }
+
     testOptions {
         unitTests.all { test ->
             // Test de contrat contre un vrai serveur (voir ApiClientContractTest).
@@ -69,6 +76,11 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+}
+
+// Schéma de la base locale, versionné, pour écrire les migrations.
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
 }
 
 dependencies {
@@ -90,6 +102,10 @@ dependencies {
     implementation(libs.androidx.fragment.ktx)
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
+    implementation(libs.maplibre.android)
+    implementation(libs.coil.compose)
+    implementation(libs.coil.network.okhttp)
+    implementation(libs.androidx.exifinterface)
     debugImplementation(libs.androidx.compose.ui.tooling)
     testImplementation(libs.junit)
 }

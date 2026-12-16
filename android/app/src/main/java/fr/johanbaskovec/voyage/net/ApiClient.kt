@@ -9,7 +9,10 @@ import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -78,6 +81,57 @@ private data class SiteSettingsRequest(
     @SerialName("public_delay_hours") val publicDelayHours: Int,
 )
 
+@Serializable
+data class PhotoDto(
+    val id: Long,
+    @SerialName("client_id") val clientId: String,
+    val url: String,
+    @SerialName("thumb_url") val thumbUrl: String,
+    val width: Int,
+    val height: Int,
+    val caption: String = "",
+)
+
+@Serializable
+data class AuthorDto(
+    val username: String,
+    @SerialName("display_name") val displayName: String,
+)
+
+@Serializable
+data class PostDto(
+    val id: Long,
+    @SerialName("client_id") val clientId: String,
+    val author: AuthorDto,
+    val title: String = "",
+    val body: String = "",
+    val lat: Double,
+    val lon: Double,
+    @SerialName("happened_at") val happenedAt: Long,
+    @SerialName("publish_now") val publishNow: Boolean = false,
+    @SerialName("public_at") val publicAt: Long,
+    @SerialName("updated_at") val updatedAt: Long,
+    val photos: List<PhotoDto> = emptyList(),
+)
+
+@Serializable
+private data class PostsResponse(val posts: List<PostDto>)
+
+@Serializable
+data class PhotoRefDto(val id: Long, val caption: String = "")
+
+@Serializable
+data class PostInDto(
+    @SerialName("client_id") val clientId: String,
+    val title: String,
+    val body: String,
+    val lat: Double,
+    val lon: Double,
+    @SerialName("happened_at") val happenedAt: Long,
+    @SerialName("publish_now") val publishNow: Boolean,
+    val photos: List<PhotoRefDto>,
+)
+
 /** Erreur renvoyée par le serveur. */
 class ApiException(val status: Int, message: String) : IOException(message) {
     val isUnauthorized get() = status == 401
@@ -88,7 +142,8 @@ class ApiClient {
     private val http = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
+        // Photos envoyées avec une connexion lente.
+        .writeTimeout(180, TimeUnit.SECONDS)
         .build()
 
     private val json = Json {
@@ -97,6 +152,7 @@ class ApiClient {
     }
 
     private val jsonType = "application/json; charset=utf-8".toMediaType()
+    private val jpegType = "image/jpeg".toMediaType()
 
     suspend fun login(server: String, username: String, password: String, deviceName: String): LoginResponse =
         call(server, "login", null, json.encodeToString(LoginRequest(username, password, deviceName)))
@@ -121,6 +177,21 @@ class ApiClient {
             call(server, "settings", token, json.encodeToString(SiteSettingsRequest(hours))),
         )
 
+    suspend fun uploadPhoto(server: String, token: String, clientId: String, file: File): PhotoDto =
+        json.decodeFromString(
+            call(server, "photos?client_id=$clientId", token, file.asRequestBody(jpegType), "POST"),
+        )
+
+    suspend fun posts(server: String, token: String): List<PostDto> =
+        json.decodeFromString<PostsResponse>(call(server, "posts", token, null)).posts
+
+    suspend fun savePost(server: String, token: String, post: PostInDto): PostDto =
+        json.decodeFromString(call(server, "posts", token, json.encodeToString(post)))
+
+    suspend fun deletePost(server: String, token: String, id: Long) {
+        call(server, "posts/$id", token, null, "DELETE")
+    }
+
     suspend fun uploadPoints(server: String, token: String, points: List<PointEntity>): PointsResponse {
         val body = PointsRequest(
             points.map {
@@ -132,11 +203,19 @@ class ApiClient {
 
     /** Appel HTTP : POST si [body] est donné, GET sinon. */
     private suspend fun call(server: String, path: String, token: String?, body: String?): String =
+        call(server, path, token, body?.toRequestBody(jsonType), if (body != null) "POST" else "GET")
+
+    private suspend fun call(
+        server: String,
+        path: String,
+        token: String?,
+        body: RequestBody?,
+        method: String,
+    ): String =
         withContext(Dispatchers.IO) {
             val url = server.trimEnd('/') + "/api/v1/" + path
-            val builder = Request.Builder().url(url)
+            val builder = Request.Builder().url(url).method(method, body)
             if (token != null) builder.header("Authorization", "Bearer $token")
-            if (body != null) builder.post(body.toRequestBody(jsonType))
             http.newCall(builder.build()).execute().use { res ->
                 val text = res.body.string()
                 if (!res.isSuccessful) {

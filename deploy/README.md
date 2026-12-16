@@ -147,6 +147,9 @@ sudo voyage-admin zone remove 1
 - Réglez cette heure un peu **avant** la sauvegarde de votre hébergeur. Sa
   copie du disque contiendra alors toujours une version saine de la base.
 - Sauvegarde immédiate : `sudo voyage-admin backup`.
+- Les photos sont des fichiers à part, dans `/var/lib/voyage/media/` (jamais
+  modifiés une fois écrits) : la copie quotidienne de l'hébergeur les couvre,
+  et pour une copie chez vous, `rsync` de ce dossier suffit.
 
 Pour restaurer, arrêtez le service (`sudo systemctl stop voyage`), remplacez
 `/var/lib/voyage/voyage.sqlite` par une sauvegarde, supprimez
@@ -155,8 +158,9 @@ service (`sudo systemctl start voyage`).
 
 ## Changer la configuration
 
-Modifiez `/etc/voyage/voyage.env` (délai de publication, titre, heure de
-sauvegarde...), puis lancez `sudo systemctl restart voyage`.
+Modifiez `/etc/voyage/voyage.env` (titre, heure de sauvegarde, délai de
+publication par défaut...), puis lancez `sudo systemctl restart voyage`. Le
+délai réglé depuis l'appli passe avant celui de ce fichier.
 
 ## En cas de souci
 

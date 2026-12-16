@@ -9,6 +9,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -58,12 +60,33 @@ interface PointDao {
     fun countSinceFlow(since: Long): Flow<Int>
 }
 
-@Database(entities = [PointEntity::class], version = 1, exportSchema = false)
+@Database(
+    entities = [PointEntity::class, PostEntity::class, PostPhotoEntity::class],
+    version = 2,
+    exportSchema = true,
+)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun points(): PointDao
+    abstract fun posts(): PostDao
 
     companion object {
         fun create(context: Context): AppDatabase =
-            Room.databaseBuilder(context, AppDatabase::class.java, "voyage.db").build()
+            Room.databaseBuilder(context, AppDatabase::class.java, "voyage.db")
+                .addMigrations(MIGRATION_1_2)
+                .build()
+
+        /** Version 2 : posts. Les points en attente d'envoi sont conservés. */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                MIGRATION_1_2_SQL.forEach(db::execSQL)
+            }
+        }
     }
 }
+
+/** Copié du schéma exporté par Room (schemas/…/2.json). */
+internal val MIGRATION_1_2_SQL = listOf(
+    "CREATE TABLE IF NOT EXISTS `posts` (`clientId` TEXT NOT NULL, `serverId` INTEGER, `title` TEXT NOT NULL, `body` TEXT NOT NULL, `lat` REAL NOT NULL, `lon` REAL NOT NULL, `happenedAt` INTEGER NOT NULL, `publishNow` INTEGER NOT NULL, `authorName` TEXT, `publicAt` INTEGER, `updatedAt` INTEGER NOT NULL, `dirty` INTEGER NOT NULL, `deleted` INTEGER NOT NULL, `syncError` TEXT, PRIMARY KEY(`clientId`))",
+    "CREATE TABLE IF NOT EXISTS `post_photos` (`clientId` TEXT NOT NULL, `postClientId` TEXT NOT NULL, `position` INTEGER NOT NULL, `caption` TEXT NOT NULL, `localPath` TEXT, `serverId` INTEGER, `url` TEXT, `thumbUrl` TEXT, `width` INTEGER NOT NULL, `height` INTEGER NOT NULL, PRIMARY KEY(`clientId`))",
+    "CREATE INDEX IF NOT EXISTS `index_post_photos_postClientId` ON `post_photos` (`postClientId`)",
+)

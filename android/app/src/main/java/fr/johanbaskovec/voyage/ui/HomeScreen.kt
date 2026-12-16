@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -55,6 +56,8 @@ class HomeActions(
     val onRequestBatteryExemption: () -> Unit,
     val onOpenAppSettings: () -> Unit,
     val onOpenDevices: () -> Unit,
+    val onOpenPosts: () -> Unit,
+    val onNewPost: () -> Unit,
     val onOpenSite: () -> Unit,
     val onLogout: () -> Unit,
 )
@@ -95,6 +98,11 @@ fun HomeScreen(
 
         if (!permissions.allGood) {
             PermissionsCard(permissions, actions)
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(onClick = actions.onNewPost, modifier = Modifier.weight(1f)) { Text("Écrire un post") }
+            FilledTonalButton(onClick = actions.onOpenPosts, modifier = Modifier.weight(1f)) { Text("Nos posts") }
         }
 
         TrackingCard(
