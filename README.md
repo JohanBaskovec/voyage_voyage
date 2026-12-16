@@ -55,7 +55,19 @@ l'installation initiale (une seule fois), voir
 ### Clé de signature (à faire une fois)
 
 Android n'installe une mise à jour que si elle est signée avec **la même
-clé** que la version installée. Créez une clé une fois pour toutes :
+clé** que la version installée. Le plus simple, depuis Termux ou un
+ordinateur (avec `gh` connecté, comme pour le serveur) :
+
+```bash
+pkg install openjdk-21              # dans Termux uniquement
+bash android/signing-setup.sh
+```
+
+Le script crée la clé, remplit les quatre secrets GitHub et dépose une copie
+de sauvegarde (`voyage-keystore.txt`) à ranger, avec le mot de passe, dans
+votre gestionnaire de mots de passe.
+
+Pour le faire à la main, créez une clé une fois pour toutes :
 
 ```bash
 keytool -genkeypair -keystore voyage.jks -alias voyage -keyalg RSA -keysize 4096 -validity 10000

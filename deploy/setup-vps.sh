@@ -3,6 +3,8 @@
 #
 #   sudo bash setup-vps.sh "ssh-ed25519 AAAA... github-actions-voyage"
 #
+# (deploy/termux-setup.sh le lance pour vous, avec l'option --auto.)
+#
 # L'argument est la clé SSH *publique* utilisée par GitHub Actions pour
 # déployer. On peut relancer le script sans risque : il ne remplace jamais
 # /etc/voyage/voyage.env ni les données.
@@ -16,6 +18,7 @@ die() { echo "Erreur : $*" >&2; exit 1; }
 
 [ "$(id -u)" = 0 ] || die "à lancer en root (sudo bash setup-vps.sh ...)"
 PUBKEY="${1:-}"
+AUTO="${2:-}"
 case "$PUBKEY" in
     ssh-ed25519\ *|ssh-rsa\ *|ecdsa-sha2-*) ;;
     *) die "donnez la clé publique de déploiement en argument (contenu du fichier .pub)" ;;
@@ -184,6 +187,11 @@ visudo -cf /etc/sudoers.d/voyage-deploy >/dev/null || {
 SSH_PORT=$(sshd -T 2>/dev/null | awk '$1 == "port" { print $2; exit }' || true)
 HOST_KEY=$(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub 2>/dev/null ||
     echo "(introuvable : cat /etc/ssh/ssh_host_ed25519_key.pub)")
+
+if [ "$AUTO" = "--auto" ]; then
+    echo "==> VPS prêt."
+    exit 0
+fi
 
 cat <<EOF
 

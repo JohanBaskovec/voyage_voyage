@@ -73,5 +73,5 @@ jobs:
           echo "$host $VPS_HOST_KEY" > ~/.ssh/known_hosts
           # La clé ne peut lancer que voyage-deploy, qui lit le binaire sur l'entrée standard.
           ssh -i ~/.ssh/deploy_key -p "$port" \
-            -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -T -o BatchMode=yes -o StrictHostKeyChecking=yes \
             "voyage-deploy@$VPS_HOST" < voyage

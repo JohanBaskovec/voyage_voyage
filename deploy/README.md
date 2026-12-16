@@ -9,7 +9,32 @@ sauvegardée avant chaque mise à jour.
 Ce guide est écrit pour Debian 13 en amd64. Le déploiement ne touche jamais à
 la configuration de votre serveur web ni aux autres sites du VPS.
 
-## 1. Créer la clé de déploiement (sur votre ordinateur)
+## Méthode rapide : un seul script (Termux ou ordinateur)
+
+Depuis un téléphone Android avec [Termux](https://termux.dev), ou depuis
+n'importe quel ordinateur Linux ou macOS :
+
+```bash
+pkg install git openssh gh          # dans Termux uniquement
+gh auth login                       # GitHub.com → HTTPS → navigateur
+gh repo clone JohanBaskovec/voyage_voyage
+cd voyage_voyage
+bash deploy/termux-setup.sh utilisateur@mon-vps
+```
+
+Remplacez `utilisateur@mon-vps` par ce que vous tapez d'habitude après
+`ssh`. Le script crée la clé de déploiement, prépare le VPS (sudo vous
+demandera peut-être votre mot de passe), enregistre les quatre secrets dans
+GitHub et lance le premier déploiement. Suivez-le avec `gh run watch`.
+
+La clé de déploiement n'est gardée que dans GitHub : inutile de la
+sauvegarder. Si besoin, relancez simplement le script.
+
+Passez ensuite directement à l'**étape 5** (serveur web).
+
+## Méthode manuelle
+
+### 1. Créer la clé de déploiement (sur votre ordinateur)
 
 ```bash
 ssh-keygen -t ed25519 -N "" -C github-actions-voyage -f voyage-deploy-key
@@ -20,7 +45,7 @@ GitHub) et `voyage-deploy-key.pub` (clé publique, pour le VPS). Sur le VPS,
 cette clé ne pourra faire qu'une chose : installer une nouvelle version de
 Voyage. Pas de shell, pas de tunnel, pas d'autre commande.
 
-## 2. Préparer le VPS
+### 2. Préparer le VPS
 
 Copiez le script et la clé publique sur le VPS (remplacez `mon-vps` par votre
 connexion SSH habituelle) :
@@ -45,7 +70,7 @@ Le serveur écoute sur `127.0.0.1:8471`. Si ce port est déjà pris, changez
 `VOYAGE_BIND` dans `/etc/voyage/voyage.env`, ainsi que le port dans la
 configuration du serveur web (étape 5).
 
-## 3. Ajouter les secrets dans GitHub
+### 3. Ajouter les secrets dans GitHub
 
 Dans le dépôt, allez dans *Settings → Secrets and variables → Actions → New
 repository secret* :
@@ -57,10 +82,10 @@ repository secret* :
 | `VPS_HOST_KEY` | l'empreinte du serveur, affichée par le script (`ssh-ed25519 AAAA…`) |
 | `VPS_SSH_KEY` | tout le contenu du fichier `voyage-deploy-key` (clé privée) |
 
-Rangez la clé privée dans votre gestionnaire de mots de passe, puis supprimez
-les deux fichiers de votre ordinateur et du VPS.
+Supprimez ensuite les deux fichiers de votre ordinateur et du VPS : inutile de
+garder la clé, il suffit d'en recréer une en cas de besoin.
 
-## 4. Premier déploiement
+### 4. Premier déploiement
 
 Dans l'onglet **Actions**, choisissez le workflow **Backend**, puis cliquez
 sur **Run workflow**. Le job `deploy` doit afficher `Déployé : voyage 0.1.0`.
