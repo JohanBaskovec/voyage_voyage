@@ -55,6 +55,111 @@ impl Activity {
     }
 }
 
+/// Comment on se déplace sur un morceau du tracé (sa couleur sur le site).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Foot,
+    Bike,
+    /// Voiture, bus, train ordinaire : on ne sait pas les distinguer.
+    Vehicle,
+    /// Au-delà de 160 km/h : train à grande vitesse.
+    Train,
+}
+
+impl Mode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Foot => "foot",
+            Self::Bike => "bike",
+            Self::Vehicle => "vehicle",
+            Self::Train => "train",
+        }
+    }
+}
+
+/// Au-delà, on va trop vite pour la route : train (à grande vitesse).
+pub const TRAIN_SPEED_MPS: f64 = 45.0;
+/// Sans position pendant plus longtemps, on ne sait plus comment on s'est
+/// déplacé.
+const MODE_MAX_GAP_MS: i64 = 30 * 60_000;
+/// Un trou dans l'enregistrement (tunnel, téléphone éteint…) : plus de 5 min
+/// sans position (le mode « éco » en prend une toutes les 2 min), plus de
+/// 300 m parcourus, et plus de 5 min de route à la vitesse des morceaux
+/// voisins (au départ d'un arrêt, la dernière position peut dater d'une
+/// demi-heure : ce n'est pas un trou). On ne sait pas par où on est passé :
+/// pointillés.
+const GAP_MIN_MS: i64 = 5 * 60_000;
+const GAP_MIN_M: f64 = 300.0;
+/// Un changement de mode plus court que ça (en distance ou en durée), entre
+/// deux morceaux du même mode, est une erreur des capteurs (bouchon pris
+/// pour du vélo, TGV qui ralentit…).
+const MODE_MIN_RUN_M: f64 = 300.0;
+const MODE_MIN_RUN_MS: i64 = 3 * 60_000;
+
+/// Le mode d'après l'activité du téléphone, sinon la vitesse (m/s).
+pub fn moving_mode(a: &RawPoint, b: &RawPoint, speed: f64) -> Mode {
+    match b.activity.or(a.activity) {
+        Some(Activity::Walking | Activity::Running) => Mode::Foot,
+        Some(Activity::Cycling) => Mode::Bike,
+        Some(Activity::Vehicle) => Mode::Vehicle,
+        Some(Activity::Still) | None => {
+            if speed < 2.5 {
+                Mode::Foot
+            } else if speed < 7.0 {
+                Mode::Bike
+            } else {
+                Mode::Vehicle
+            }
+        }
+    }
+}
+
+/// Le mode d'un morceau entre deux positions (None : inconnu, trop long sans
+/// position).
+pub fn leg_mode(a: &RawPoint, b: &RawPoint) -> Option<Mode> {
+    let dt = b.recorded_at - a.recorded_at;
+    if dt > MODE_MAX_GAP_MS {
+        return None;
+    }
+    let speed = haversine_m(a.lat, a.lon, b.lat, b.lon) / (dt as f64 / 1000.0).max(1.0);
+    if speed > TRAIN_SPEED_MPS {
+        return Some(Mode::Train);
+    }
+    Some(moving_mode(a, b, speed))
+}
+
+/// Les trous dans l'enregistrement d'une portion, morceau par morceau.
+fn gaps(segment: &[RawPoint]) -> Vec<bool> {
+    let legs: Vec<(f64, i64)> = segment
+        .windows(2)
+        .map(|w| {
+            (
+                haversine_m(w[0].lat, w[0].lon, w[1].lat, w[1].lon),
+                w[1].recorded_at - w[0].recorded_at,
+            )
+        })
+        .collect();
+    // Vitesse d'un morceau bien suivi (positions rapprochées).
+    let speed = |j: usize| {
+        legs.get(j)
+            .filter(|&&(_, dt)| dt <= GAP_MIN_MS)
+            .map(|&(d, dt)| d / (dt as f64 / 1000.0).max(1.0))
+    };
+    (0..legs.len())
+        .map(|i| {
+            let (d, dt) = legs[i];
+            if dt <= GAP_MIN_MS || d <= GAP_MIN_M {
+                return false;
+            }
+            let around = [i.checked_sub(1).and_then(speed), speed(i + 1)]
+                .into_iter()
+                .flatten()
+                .fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))));
+            around.is_none_or(|v| v <= 0.0 || d / v > (GAP_MIN_MS / 1000) as f64)
+        })
+        .collect()
+}
+
 impl RawPoint {
     /// Le téléphone dit qu'il ne bouge pas (capteurs ou vitesse GPS nulle).
     fn says_still(&self) -> bool {
@@ -418,7 +523,20 @@ fn point_segment_distance(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Day {
     pub date: NaiveDate,
+    /// Les positions visibles, nettoyées.
     pub segments: Vec<Vec<RawPoint>>,
+    /// Ce qui est dessiné : les segments, sur les chemins, découpés selon le
+    /// mode de déplacement et les trous.
+    pub pieces: Vec<Piece>,
+}
+
+/// Un morceau dessiné d'un seul style.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Piece {
+    pub mode: Option<Mode>,
+    /// Un trou dans l'enregistrement : on ne sait pas par où on est passé.
+    pub gap: bool,
+    pub points: Vec<RawPoint>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -470,6 +588,7 @@ pub fn build(points: &[RawPoint], zones: &[Zone], tz: Tz, paths: &Paths) -> Publ
             days.push(Day {
                 date,
                 segments: Vec::new(),
+                pieces: Vec::new(),
             });
         }
         let day = days.last_mut().unwrap();
@@ -488,10 +607,12 @@ pub fn build(points: &[RawPoint], zones: &[Zone], tz: Tz, paths: &Paths) -> Publ
 
     let mut pending = Vec::new();
     for day in &mut days {
-        for segment in &mut day.segments {
-            let followed = follow_paths(segment, paths, zones, &mut pending);
-            *segment = simplify(&followed, SIMPLIFY_TOLERANCE_M);
-        }
+        let pieces: Vec<Piece> = day
+            .segments
+            .iter()
+            .flat_map(|segment| draw(segment, paths, zones, &mut pending))
+            .collect();
+        day.pieces = pieces;
     }
 
     PublicTrack {
@@ -504,16 +625,17 @@ pub fn build(points: &[RawPoint], zones: &[Zone], tz: Tz, paths: &Paths) -> Publ
     }
 }
 
-/// Remplace chaque morceau d'une portion visible par son chemin, s'il est
-/// connu et ne traverse pas de zone floue. Une position entre deux chemins
-/// laisse place à sa version recalée (sinon, de petits pics vers le GPS).
-/// Les morceaux pas encore recalés sont ajoutés à `pending`.
-fn follow_paths(
+/// Dessine une portion visible : chaque morceau suit son chemin, s'il est
+/// connu et ne traverse pas de zone floue, sinon une ligne droite. Une
+/// position entre un chemin et une ligne droite prend sa place sur le chemin
+/// (sinon, de petits pics vers le GPS). Les morceaux consécutifs du même mode
+/// sont réunis. Ceux pas encore recalés sont ajoutés à `pending`.
+fn draw(
     segment: &[RawPoint],
     paths: &Paths,
     zones: &[Zone],
     pending: &mut Vec<(RawPoint, RawPoint)>,
-) -> Vec<RawPoint> {
+) -> Vec<Piece> {
     let legs: Vec<Option<&[(f64, f64)]>> = segment
         .windows(2)
         .map(|w| match paths.leg(&w[0], &w[1]) {
@@ -526,61 +648,133 @@ fn follow_paths(
                 let hidden = path
                     .iter()
                     .any(|&(lat, lon)| zones.iter().any(|z| z.contains(lat, lon)));
-                (!hidden).then_some(path)
+                (!hidden && !path.is_empty()).then_some(path)
             }
         })
         .collect();
-    let mut out: Vec<RawPoint> = Vec::with_capacity(segment.len());
-    for (i, p) in segment.iter().enumerate() {
-        let before = i.checked_sub(1).and_then(|j| legs[j]);
-        let after = legs.get(i).copied().flatten();
-        if before.is_none() && after.is_none() {
-            out.push(*p);
-        }
-        for &(lat, lon) in after.unwrap_or_default() {
-            out.push(RawPoint {
-                recorded_at: p.recorded_at,
-                lat,
-                lon,
-                accuracy: None,
-                altitude: None,
-                speed: None,
-                activity: None,
-            });
+    let gaps = gaps(segment);
+    let modes = smooth_modes(segment, &gaps);
+    let at = |p: &RawPoint, (lat, lon): (f64, f64)| RawPoint {
+        recorded_at: p.recorded_at,
+        lat,
+        lon,
+        accuracy: None,
+        altitude: None,
+        speed: None,
+        activity: None,
+    };
+
+    let mut pieces: Vec<Piece> = Vec::new();
+    for (i, w) in segment.windows(2).enumerate() {
+        let (a, b) = (&w[0], &w[1]);
+        let line: Vec<RawPoint> = match legs[i] {
+            Some(path) => path.iter().map(|&c| at(a, c)).collect(),
+            None => {
+                let before = i.checked_sub(1).and_then(|j| legs[j]);
+                let after = legs.get(i + 1).copied().flatten();
+                vec![
+                    before.map_or(*a, |p| at(a, p[p.len() - 1])),
+                    after.map_or(*b, |p| at(b, p[0])),
+                ]
+            }
+        };
+        let (mode, gap) = (modes[i], gaps[i]);
+        match pieces.last_mut() {
+            Some(last) if last.mode == mode && last.gap == gap => last.points.extend(line),
+            _ => pieces.push(Piece {
+                mode,
+                gap,
+                points: line,
+            }),
         }
     }
-    out.dedup_by(|a, b| a.lat == b.lat && a.lon == b.lon);
-    out
+    for piece in &mut pieces {
+        piece
+            .points
+            .dedup_by(|a, b| a.lat == b.lat && a.lon == b.lon);
+        piece.points = simplify(&piece.points, SIMPLIFY_TOLERANCE_M);
+    }
+    pieces.retain(|p| p.points.len() >= 2);
+    pieces
 }
 
-/// Export GeoJSON : une entité MultiLineString par jour (propriété `t`
-/// entre 0 et 1 pour colorer le trajet dans le temps) + la dernière
-/// position publique. Les statistiques sont dans le membre `stats`.
+/// Le mode de chaque morceau d'une portion, sans les changements trop courts
+/// pour être vrais (entre deux morceaux du même mode). Un long morceau qui
+/// n'est pas un trou (départ après un arrêt) prend le mode du suivant.
+fn smooth_modes(segment: &[RawPoint], gaps: &[bool]) -> Vec<Option<Mode>> {
+    let mut modes: Vec<Option<Mode>> = segment.windows(2).map(|w| leg_mode(&w[0], &w[1])).collect();
+    for i in (0..modes.len()).rev() {
+        if modes[i].is_none() && !gaps[i] {
+            modes[i] = modes.get(i + 1).copied().flatten();
+        }
+    }
+    for i in 0..modes.len() {
+        if modes[i].is_none() && !gaps[i] && i > 0 {
+            modes[i] = modes[i - 1];
+        }
+    }
+    let len = |i: usize| {
+        haversine_m(
+            segment[i].lat,
+            segment[i].lon,
+            segment[i + 1].lat,
+            segment[i + 1].lon,
+        )
+    };
+    // Suites de morceaux du même mode : (début, fin exclue).
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for i in 0..modes.len() {
+        match runs.last_mut() {
+            Some(r) if modes[r.0] == modes[i] => r.1 = i + 1,
+            _ => runs.push((i, i + 1)),
+        }
+    }
+    for k in 1..runs.len().saturating_sub(1) {
+        let (before, (start, end), after) = (runs[k - 1], runs[k], runs[k + 1]);
+        let m = modes[before.0];
+        let short = (start..end).map(len).sum::<f64>() < MODE_MIN_RUN_M
+            || segment[end].recorded_at - segment[start].recorded_at < MODE_MIN_RUN_MS;
+        if m.is_some() && m == modes[after.0] && short {
+            for mode in &mut modes[start..end] {
+                *mode = m;
+            }
+        }
+    }
+    modes
+}
+
+/// Export GeoJSON : une entité LineString par morceau dessiné, avec sa date,
+/// son mode (`foot`, `bike`, `vehicle`, `train` ou absent si inconnu), `gap`
+/// pour un trou dans l'enregistrement, et `t` entre 0 et 1 (le jour dans le
+/// voyage) ; puis la dernière position publique. Les statistiques sont dans
+/// le membre `stats`.
 pub fn to_geojson(track: &PublicTrack) -> Value {
     let n = track.days.len();
-    let mut features: Vec<Value> = track
-        .days
-        .iter()
-        .enumerate()
-        .map(|(i, day)| {
-            let t = if n > 1 {
-                i as f64 / (n - 1) as f64
-            } else {
-                1.0
-            };
-            let lines: Vec<Vec<[f64; 2]>> = day
-                .segments
+    let mut features: Vec<Value> = Vec::new();
+    for (i, day) in track.days.iter().enumerate() {
+        let t = if n > 1 {
+            i as f64 / (n - 1) as f64
+        } else {
+            1.0
+        };
+        for piece in &day.pieces {
+            let line: Vec<[f64; 2]> = piece
+                .points
                 .iter()
-                .filter(|s| s.len() >= 2)
-                .map(|s| s.iter().map(|p| [round6(p.lon), round6(p.lat)]).collect())
+                .map(|p| [round6(p.lon), round6(p.lat)])
                 .collect();
-            json!({
+            let mut props =
+                json!({ "kind": "day", "date": day.date.to_string(), "t": t, "gap": piece.gap });
+            if let Some(m) = piece.mode {
+                props["mode"] = json!(m.as_str());
+            }
+            features.push(json!({
                 "type": "Feature",
-                "properties": { "kind": "day", "date": day.date.to_string(), "t": t },
-                "geometry": { "type": "MultiLineString", "coordinates": lines },
-            })
-        })
-        .collect();
+                "properties": props,
+                "geometry": { "type": "LineString", "coordinates": line },
+            }));
+        }
+    }
 
     if let Some(last) = track.last {
         features.push(json!({
@@ -904,7 +1098,10 @@ mod tests {
             &Paths::default(),
         ));
         assert_eq!(gj["features"].as_array().unwrap().len(), 2);
-        assert_eq!(gj["features"][0]["geometry"]["type"], "MultiLineString");
+        assert_eq!(gj["features"][0]["geometry"]["type"], "LineString");
+        // Une heure sans position pour 11 km : un trou, mode inconnu.
+        assert_eq!(gj["features"][0]["properties"]["gap"], true);
+        assert!(gj["features"][0]["properties"].get("mode").is_none());
         assert_eq!(gj["features"][1]["properties"]["kind"], "last");
         assert_eq!(gj["stats"]["days"], 1);
         assert_eq!(gj["stats"]["distance_km"], 11.1);
@@ -920,5 +1117,168 @@ mod tests {
         ));
         assert_eq!(gj["features"].as_array().unwrap().len(), 0);
         assert_eq!(gj["stats"]["days"], 0);
+    }
+
+    /// Une position toutes les `step_s` secondes, vers le nord, à `speed` m/s.
+    fn go(
+        from: &RawPoint,
+        n: usize,
+        step_s: f64,
+        speed: f64,
+        activity: Option<Activity>,
+    ) -> Vec<RawPoint> {
+        (1..=n)
+            .map(|i| RawPoint {
+                recorded_at: from.recorded_at + (i as f64 * step_s * 1000.0) as i64,
+                lat: from.lat + i as f64 * step_s * speed / 111_195.0,
+                activity,
+                ..*from
+            })
+            .collect()
+    }
+
+    fn drawn(points: &[RawPoint], paths: &Paths) -> Vec<Piece> {
+        build(points, &[], chrono_tz::Europe::Paris, paths)
+            .days
+            .into_iter()
+            .flat_map(|d| d.pieces)
+            .collect()
+    }
+
+    #[test]
+    fn pieces_follow_the_mode_and_show_gaps() {
+        let start = p(9.0, 45.0, 5.0);
+        let mut pts = vec![start];
+        pts.extend(go(&start, 20, 30.0, 1.4, Some(Activity::Walking)));
+        // 20 min sans position, 10 km plus loin (8 min de route à 20 m/s).
+        let mut after = *pts.last().unwrap();
+        after.recorded_at += 20 * 60_000;
+        after.lat += 10_000.0 / 111_195.0;
+        after.activity = Some(Activity::Vehicle);
+        pts.push(after);
+        pts.extend(go(&after, 20, 30.0, 20.0, Some(Activity::Vehicle)));
+        // TGV : 80 m/s, sans activité particulière.
+        let last = *pts.last().unwrap();
+        pts.extend(go(&last, 20, 30.0, 80.0, None));
+
+        let pieces = drawn(&pts, &Paths::default());
+        let kinds: Vec<(Option<Mode>, bool)> = pieces.iter().map(|p| (p.mode, p.gap)).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                (Some(Mode::Foot), false),
+                (Some(Mode::Vehicle), true),
+                (Some(Mode::Vehicle), false),
+                (Some(Mode::Train), false),
+            ]
+        );
+        // Les morceaux se suivent sans trou dans le dessin.
+        for w in pieces.windows(2) {
+            assert_eq!(w[0].points.last().unwrap().lat, w[1].points[0].lat);
+        }
+        // Le trou de plus de 30 min n'a pas de mode.
+        let mut long = pts[..21].to_vec();
+        let mut far = long[20];
+        far.recorded_at += 2 * 3_600_000;
+        far.lat += 0.05;
+        long.push(far);
+        let pieces = drawn(&long, &Paths::default());
+        assert_eq!(pieces.last().map(|p| (p.mode, p.gap)), Some((None, true)));
+    }
+
+    #[test]
+    fn leaving_after_a_stop_is_not_a_gap() {
+        // À l'arrêt, une position toutes les 30 min ; on part 25 min après la
+        // dernière, en voiture : le premier point arrive 450 m plus loin.
+        let start = p(9.0, 45.0, 5.0);
+        let mut pts = vec![start];
+        for k in 1..=4 {
+            pts.push(RawPoint {
+                recorded_at: start.recorded_at + k * 30 * 60_000,
+                activity: Some(Activity::Still),
+                ..start
+            });
+        }
+        let mut first = *pts.last().unwrap();
+        first.recorded_at += 25 * 60_000;
+        first.lat += 450.0 / 111_195.0;
+        first.activity = Some(Activity::Vehicle);
+        pts.push(first);
+        pts.extend(go(&first, 20, 30.0, 15.0, Some(Activity::Vehicle)));
+        let pieces = drawn(&pts, &Paths::default());
+        assert!(pieces.iter().all(|p| !p.gap), "{pieces:?}");
+        assert_eq!(pieces.last().unwrap().mode, Some(Mode::Vehicle));
+        assert!(pieces.iter().all(|p| p.mode.is_some()));
+    }
+
+    #[test]
+    fn a_train_near_the_speed_limit_does_not_flicker() {
+        // Autour de 160 km/h : tantôt au-dessus, tantôt en dessous.
+        let start = p(9.0, 45.0, 5.0);
+        let mut pts = vec![start];
+        for k in 0..20 {
+            let last = *pts.last().unwrap();
+            let speed = if k % 2 == 0 { 46.0 } else { 43.0 };
+            pts.extend(go(&last, 1, 30.0, speed, Some(Activity::Vehicle)));
+        }
+        let pieces = drawn(&pts, &Paths::default());
+        assert!(
+            pieces.len() <= 2,
+            "{:?}",
+            pieces.iter().map(|p| p.mode).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn short_mode_changes_are_smoothed() {
+        let start = p(9.0, 45.0, 5.0);
+        let mut pts = vec![start];
+        pts.extend(go(&start, 10, 30.0, 15.0, Some(Activity::Vehicle)));
+        // Les capteurs croient à du vélo pendant 1 min, au pas dans un
+        // bouchon (90 m) : c'est toujours la voiture.
+        let last = *pts.last().unwrap();
+        pts.extend(go(&last, 2, 30.0, 1.5, Some(Activity::Cycling)));
+        let last = *pts.last().unwrap();
+        pts.extend(go(&last, 10, 30.0, 15.0, Some(Activity::Vehicle)));
+        let pieces = drawn(&pts, &Paths::default());
+        assert_eq!(pieces.len(), 1);
+        assert_eq!(pieces[0].mode, Some(Mode::Vehicle));
+
+        // Un vrai bout à pied au milieu (1 km) reste à pied.
+        let last = *pts.last().unwrap();
+        pts.extend(go(&last, 25, 30.0, 1.4, Some(Activity::Walking)));
+        let last = *pts.last().unwrap();
+        pts.extend(go(&last, 10, 30.0, 15.0, Some(Activity::Vehicle)));
+        let modes: Vec<_> = drawn(&pts, &Paths::default())
+            .iter()
+            .map(|p| p.mode)
+            .collect();
+        assert_eq!(
+            modes,
+            vec![Some(Mode::Vehicle), Some(Mode::Foot), Some(Mode::Vehicle)]
+        );
+    }
+
+    #[test]
+    fn a_straight_leg_joins_the_recalled_path() {
+        // a → b suit une rue (détour vers l'est), b → c reste droit.
+        let a = p(9.0, 45.0, 5.0);
+        let mut b = go(&a, 1, 60.0, 1.4, Some(Activity::Walking))[0];
+        b.lon += 0.0001;
+        let c = go(&b, 1, 60.0, 1.4, Some(Activity::Walking))[0];
+        let mut paths = Paths::default();
+        paths.enabled = true;
+        let bend = (a.lat + 0.0003, a.lon + 0.001);
+        let snapped_b = (b.lat, b.lon + 0.0002);
+        paths.insert(
+            crate::matching::leg_key(&a, &b),
+            Some(vec![(a.lat, a.lon), bend, snapped_b]),
+        );
+        paths.insert(crate::matching::leg_key(&b, &c), None);
+        let pieces = drawn(&[a, b, c], &paths);
+        assert_eq!(pieces.len(), 1);
+        let line: Vec<(f64, f64)> = pieces[0].points.iter().map(|q| (q.lat, q.lon)).collect();
+        // La ligne droite part de la position recalée de b, pas du GPS.
+        assert_eq!(line, vec![(a.lat, a.lon), bend, snapped_b, (c.lat, c.lon)]);
     }
 }

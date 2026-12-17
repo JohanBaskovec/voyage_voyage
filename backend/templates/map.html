@@ -36,15 +36,15 @@
       <div><dt>{{ since }}</dt><dd id="stat-since"></dd></div>
     </dl>
 
-    <div class="legend" id="legend" hidden aria-hidden="true">
-      <span id="legend-start"></span><i></i><span id="legend-end"></span>
-    </div>
+    <div class="legend legend-modes" id="legend" hidden></div>
     <div class="legend legend-deps" id="legend-deps" hidden>
       <span><i class="swatch crossed"></i><span id="legend-crossed"></span></span>
       <span><i class="swatch slept"></i><span id="legend-slept"></span></span>
     </div>
     <p class="day-chip" id="day-chip" hidden>
+      <button type="button" id="day-prev"></button>
       <span id="day-chip-text"></span>
+      <button type="button" id="day-next"></button>
       <button type="button" id="day-chip-close"></button>
     </p>
 

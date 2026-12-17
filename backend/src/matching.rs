@@ -18,7 +18,7 @@ use sqlx::SqlitePool;
 use tokio::sync::Notify;
 
 use crate::db::now_ms;
-use crate::track::{Activity, RawPoint, haversine_m};
+use crate::track::{Mode, RawPoint, TRAIN_SPEED_MPS, haversine_m, moving_mode};
 
 /// Change quand les règles changent : les anciens résultats sont recalculés.
 pub const MATCH_VERSION: i64 = 1;
@@ -41,7 +41,7 @@ const DETOUR_SLACK_M: f64 = 150.0;
 const MIN_LEG_M: f64 = 20.0;
 const MAX_LEG_M: f64 = 5_000.0;
 /// Au-delà (≈ 160 km/h), c'est un train ou un avion : ligne droite.
-const MAX_SPEED_MPS: f64 = 45.0;
+const MAX_SPEED_MPS: f64 = TRAIN_SPEED_MPS;
 /// Positions envoyées à Valhalla en une fois, et distance (Valhalla refuse
 /// plus de 200 km par demande).
 const MAX_RUN_POINTS: usize = 400;
@@ -207,19 +207,10 @@ pub fn costing(a: &RawPoint, b: &RawPoint) -> Option<Costing> {
     if speed > MAX_SPEED_MPS {
         return None;
     }
-    Some(match b.activity.or(a.activity) {
-        Some(Activity::Walking | Activity::Running) => Costing::Pedestrian,
-        Some(Activity::Cycling) => Costing::Bicycle,
-        Some(Activity::Vehicle) => Costing::Auto,
-        Some(Activity::Still) | None => {
-            if speed < 2.5 {
-                Costing::Pedestrian
-            } else if speed < 7.0 {
-                Costing::Bicycle
-            } else {
-                Costing::Auto
-            }
-        }
+    Some(match moving_mode(a, b, speed) {
+        Mode::Foot => Costing::Pedestrian,
+        Mode::Bike => Costing::Bicycle,
+        Mode::Vehicle | Mode::Train => Costing::Auto,
     })
 }
 
@@ -669,7 +660,7 @@ mod tests {
         assert_eq!(costing(&a, &walk), Some(Costing::Pedestrian));
         assert_eq!(costing(&a, &car), Some(Costing::Auto));
         let bike = RawPoint {
-            activity: Some(Activity::Cycling),
+            activity: Some(crate::track::Activity::Cycling),
             ..car
         };
         assert_eq!(costing(&a, &bike), Some(Costing::Bicycle));

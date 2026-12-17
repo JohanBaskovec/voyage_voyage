@@ -36,8 +36,17 @@ deploy/    Le serveur sur le VPS : mise en ligne, comptes, sauvegardes
 - Mots de passe hachés en Argon2id, jetons stockés sous forme d'empreinte
   SHA-256, limite de 10 essais de connexion par quart d'heure.
 - Site public en français et en anglais : carte OpenStreetMap (tuiles
-  OpenFreeMap), trajet coloré du départ à aujourd'hui, kilomètres, jours de
+  OpenFreeMap), trajet du départ à aujourd'hui, kilomètres, jours de
   route, dernière position connue.
+- **Lecture du tracé** : la couleur dit comment nous avancions (à pied, à
+  vélo, en voiture ou bus, en TGV), d'après l'activité du téléphone ou la
+  vitesse ; les changements trop courts (un feu rouge, une côte à pied) sont
+  lissés. Les **trous** (plus de 5 minutes sans position, sur une distance
+  qu'on n'aurait pas pu couvrir à notre allure : tunnel, téléphone éteint)
+  sont en pointillés. Une **tente** marque chaque endroit où nous avons
+  dormi (plusieurs nuits au même endroit : une seule tente). Toucher le
+  tracé ou une barre du graphique ouvre la **vue du jour**, avec les flèches
+  pour passer au jour d'avant ou d'après.
 - **Délai de publication** (48 h par défaut, réglable depuis l'appli avec un curseur, de « immédiat » à une semaine), et **zones floues** jamais publiées.
 - Nettoyage du tracé : points imprécis, sauts GPS, simplification, et
   **bruit à l'arrêt** : à l'intérieur, le Wi-Fi place le téléphone jusqu'à

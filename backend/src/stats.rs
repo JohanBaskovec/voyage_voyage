@@ -20,6 +20,9 @@ const NIGHT_HOUR: u32 = 3;
 const NIGHT_MAX_GAP_MS: i64 = 24 * 3_600_000;
 /// Un « séjour » : on reste à moins de cette distance du point d'arrivée.
 const STAY_RADIUS_M: f64 = 2_000.0;
+/// Des nuits de suite à moins de cette distance : un seul endroit (camping,
+/// gîte), une seule tente sur la carte.
+const SAME_PLACE_M: f64 = 500.0;
 /// Le GPS des téléphones donne la hauteur au-dessus de l'ellipsoïde WGS84,
 /// environ 50 m au-dessus du niveau de la mer en France (le géoïde).
 const GEOID_HEIGHT_FRANCE_M: f64 = 50.0;
@@ -40,6 +43,18 @@ pub struct Stats {
     /// Un élément par jour, du premier au dernier, y compris les jours à 0 km.
     pub daily: Vec<DailyKm>,
     pub records: Records,
+    /// Où l'on a dormi (hors zones floues), dans l'ordre.
+    pub nights: Vec<NightPlace>,
+}
+
+/// Un endroit où l'on a dormi une ou plusieurs nuits de suite.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct NightPlace {
+    pub lat: f64,
+    pub lon: f64,
+    /// Le soir de la première nuit.
+    pub from: NaiveDate,
+    pub nights: usize,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -328,6 +343,33 @@ pub fn compute(points: &[RawPoint], zones: &[Zone], tz: Tz, extra: Extra, paths:
     }
     records.longest_stay = best;
 
+    // Les nuits, pour la carte : une tente par endroit.
+    let mut night_places: Vec<NightPlace> = Vec::new();
+    let mut last_evening: Option<NaiveDate> = None;
+    for &(t, i) in &nights {
+        let p = &cleaned[i];
+        let evening = date_of(t).pred_opt().unwrap_or_default();
+        if hidden(p) {
+            last_evening = None;
+            continue;
+        }
+        let same = night_places.last().is_some_and(|n| {
+            last_evening.and_then(|e| e.succ_opt()) == Some(evening)
+                && haversine_m(n.lat, n.lon, p.lat, p.lon) <= SAME_PLACE_M
+        });
+        if same {
+            night_places.last_mut().unwrap().nights += 1;
+        } else {
+            night_places.push(NightPlace {
+                lat: round5(p.lat),
+                lon: round5(p.lon),
+                from: evening,
+                nights: 1,
+            });
+        }
+        last_evening = Some(evening);
+    }
+
     // Le jour 1 est la date de départ, si elle est choisie. Sans aucune
     // position publiée (avant le départ), il n'y a rien à compter.
     let day_one = first_date.map(|f| extra.trip_start.map_or(f, |t| t.min(f)));
@@ -347,6 +389,7 @@ pub fn compute(points: &[RawPoint], zones: &[Zone], tz: Tz, extra: Extra, paths:
         departements,
         daily,
         records,
+        nights: night_places,
     }
 }
 
@@ -355,6 +398,10 @@ fn local_date(t: i64, tz: Tz) -> NaiveDate {
         .single()
         .map(|dt| dt.date_naive())
         .unwrap_or_default()
+}
+
+fn round5(x: f64) -> f64 {
+    (x * 1e5).round() / 1e5
 }
 
 fn round1(x: f64) -> f64 {
@@ -458,6 +505,17 @@ mod tests {
             assert_eq!(v.status, "crossed", "{code}");
         }
         assert_eq!(s.departements.slept, 2);
+        // Sur la carte : une tente à Orléans (1 nuit), une à Tours (2 nuits).
+        let tents: Vec<(String, usize)> = s
+            .nights
+            .iter()
+            .map(|n| (n.from.to_string(), n.nights))
+            .collect();
+        assert_eq!(
+            tents,
+            vec![("2027-01-05".into(), 1), ("2027-01-06".into(), 2)]
+        );
+        assert!(haversine_m(s.nights[1].lat, s.nights[1].lon, TOURS.0, TOURS.1) < 500.0);
         assert_eq!(s.departements.crossed, s.departements.list.len());
         assert_eq!(s.departements.total, 96);
 
@@ -504,6 +562,8 @@ mod tests {
         let s = compute(&trip(), &[zone], Paris, Extra::default(), &Paths::default());
         let tours = visit(&s, "37").unwrap();
         assert_eq!(tours.nights, 0);
+        // Pas de tente dans la zone floue.
+        assert_eq!(s.nights.len(), 1);
         assert_eq!(tours.status, "crossed");
         let stay = s.records.longest_stay.as_ref().unwrap();
         assert_eq!(stay.departement.as_deref(), Some("Loiret"));

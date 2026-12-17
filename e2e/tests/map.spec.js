@@ -149,6 +149,43 @@ test('les statistiques du voyage', async ({ page, request }) => {
   await expect(panel).toBeHidden();
 });
 
+test('couleurs du tracé, tentes et navigation entre les jours', async ({ page, request }) => {
+  const track = await (await request.get('/api/public/track')).json();
+  const pieces = track.features.filter((f) => f.properties.kind === 'day');
+  // En voiture d'une ville à l'autre (2 min entre deux positions : pas de trou).
+  expect(pieces.length).toBeGreaterThan(0);
+  expect(pieces.every((f) => f.geometry.type === 'LineString')).toBe(true);
+  expect(pieces.filter((f) => !f.properties.gap).map((f) => f.properties.mode)).toContain('vehicle');
+  const stats = await (await request.get('/api/public/stats')).json();
+  expect(stats.nights.map((n) => n.nights)).toEqual([1, 1]);
+
+  await page.goto('/fr/');
+  const legend = page.locator('#legend');
+  await expect(legend).toBeVisible();
+  await expect(legend).toContainText('voiture, bus, train');
+
+  // Une tente par nuit, avec la date.
+  const tents = page.locator('.tent-marker');
+  await expect(tents).toHaveCount(2);
+  await expect(tents.first()).toBeVisible();
+  await tents.first().click();
+  await expect(page.locator('.maplibregl-popup', { hasText: 'Nuit du' })).toBeVisible();
+
+  // D'un jour à l'autre avec les flèches.
+  const dates = stats.daily.filter((d) => d.km > 0).map((d) => d.date);
+  await page.locator('#open-stats').click();
+  await page.locator(`#chart rect[data-date="${dates[0]}"]`).click();
+  const chip = page.locator('#day-chip-text');
+  await expect(chip).toContainText(`${Math.round(stats.daily.find((d) => d.date === dates[0]).km)} km`);
+  await expect(page.locator('#day-prev')).toBeDisabled();
+  await page.locator('#day-next').click();
+  await expect(chip).toContainText(`${Math.round(stats.daily.find((d) => d.date === dates[1]).km)} km`);
+  // La barre du jour choisi est foncée dans le graphique.
+  await expect(page.locator('#chart rect.chosen')).toHaveAttribute('data-date', dates[1]);
+  await page.locator('#day-prev').click();
+  await expect(chip).toContainText(`${Math.round(stats.daily.find((d) => d.date === dates[0]).km)} km`);
+});
+
 test('la carte des départements', async ({ page }) => {
   await page.goto('/fr/');
   const deps = page.waitForResponse(/departements\.geojson/);

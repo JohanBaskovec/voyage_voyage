@@ -257,7 +257,6 @@ async fn public_track_respects_delay_and_privacy_zones() {
         .iter()
         .filter(|f| f["properties"]["kind"] == "day")
         .flat_map(|f| f["geometry"]["coordinates"].as_array().unwrap().clone())
-        .flat_map(|line| line.as_array().unwrap().clone())
         .map(|c| c[1].as_f64().unwrap())
         .collect();
     assert!(!all_coords.is_empty());

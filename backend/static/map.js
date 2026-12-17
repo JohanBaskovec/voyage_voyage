@@ -4,7 +4,11 @@
   var T = JSON.parse(document.getElementById('texts').textContent);
   var LANG = document.body.dataset.lang || 'fr';
   var FRANCE = [[-5.2, 41.3], [9.6, 51.1]];
-  var COLORS = ['#2a9d8f', '#e9c46a', '#e76f51'];
+  // Couleur du tracé selon le mode de déplacement (gris : inconnu).
+  var MODES = ['foot', 'bike', 'vehicle', 'train'];
+  var MODE_COLORS = { foot: '#2a9d8f', bike: '#e09f3e', vehicle: '#3d6fa8', train: '#8e5aa8' };
+  var UNKNOWN_COLOR = '#8a7f72';
+  var TRACK_LAYERS = ['track-casing', 'track', 'track-gap'];
 
   var card = document.getElementById('card');
   var panel = document.getElementById('post');
@@ -89,10 +93,15 @@
       data: { type: 'FeatureCollection', features: days }
     });
     var round = { 'line-join': 'round', 'line-cap': 'round' };
+    var color = ['match', ['coalesce', ['get', 'mode'], ''],
+      'foot', MODE_COLORS.foot, 'bike', MODE_COLORS.bike,
+      'vehicle', MODE_COLORS.vehicle, 'train', MODE_COLORS.train, UNKNOWN_COLOR];
+    var solid = ['!', ['get', 'gap']];
     map.addLayer({
       id: 'track-casing',
       type: 'line',
       source: 'track',
+      filter: solid,
       layout: round,
       paint: {
         'line-color': '#ffffff',
@@ -104,19 +113,40 @@
       id: 'track',
       type: 'line',
       source: 'track',
+      filter: solid,
       layout: round,
       paint: {
-        'line-color': ['interpolate', ['linear'], ['get', 't'],
-          0, COLORS[0], 0.5, COLORS[1], 1, COLORS[2]],
+        'line-color': color,
         'line-width': ['interpolate', ['linear'], ['zoom'], 5, 3, 12, 6]
       }
+    });
+    // Trous dans l'enregistrement : on ne sait pas par où nous sommes passés.
+    map.addLayer({
+      id: 'track-gap',
+      type: 'line',
+      source: 'track',
+      filter: ['get', 'gap'],
+      layout: { 'line-join': 'round' },
+      paint: {
+        'line-color': color,
+        'line-width': ['interpolate', ['linear'], ['zoom'], 5, 2, 12, 4],
+        'line-dasharray': [1.5, 1.5]
+      }
+    });
+    // Toucher le tracé montre la journée.
+    ['track', 'track-gap'].forEach(function (id) {
+      map.on('click', id, function (e) {
+        if (!e.features.length || depsShown) return;
+        var date = e.features[0].properties.date;
+        showDay(date, dayKm(date));
+      });
+      map.on('mouseenter', id, function () { map.getCanvas().style.cursor = 'pointer'; });
+      map.on('mouseleave', id, function () { map.getCanvas().style.cursor = ''; });
     });
 
     var bounds = new maplibregl.LngLatBounds();
     days.forEach(function (f) {
-      f.geometry.coordinates.forEach(function (line) {
-        line.forEach(function (c) { bounds.extend(c); });
-      });
+      f.geometry.coordinates.forEach(function (c) { bounds.extend(c); });
     });
 
     if (last) {
@@ -609,6 +639,7 @@
   var stats = null;
   var trackDays = [];
   var depsShown = false;
+  var legendShown = false;
   var depsLoaded = null;
   var shortDay = new Intl.DateTimeFormat(T.locale, { day: 'numeric', month: 'short' });
   var fullDay = new Intl.DateTimeFormat(T.locale, { weekday: 'long', day: 'numeric', month: 'long' });
@@ -649,6 +680,15 @@
   chipClose.textContent = '×';
   chipClose.setAttribute('aria-label', S.whole_route);
   chipClose.addEventListener('click', clearDay);
+  var dayPrev = document.getElementById('day-prev');
+  var dayNext = document.getElementById('day-next');
+  dayPrev.textContent = '‹';
+  dayNext.textContent = '›';
+  dayPrev.setAttribute('aria-label', S.previous_day);
+  dayNext.setAttribute('aria-label', S.next_day);
+  dayPrev.addEventListener('click', function () { stepDay(-1); });
+  dayNext.addEventListener('click', function () { stepDay(1); });
+  var shownDay = null;
 
   function initStats(data) {
     stats = data;
@@ -656,6 +696,7 @@
     trackPromise.then(function (t) {
       trackDays = t.features.filter(function (f) { return f.properties.kind === 'day'; });
     });
+    mapReady.then(function () { drawNights(data.nights); });
     document.getElementById('card-actions').hidden = false;
     document.getElementById('view-route').addEventListener('click', function () { setView(false); });
     document.getElementById('view-deps').addEventListener('click', function () { setView(true); });
@@ -671,7 +712,7 @@
     document.getElementById('view-route').setAttribute('aria-pressed', String(!deps));
     document.getElementById('view-deps').setAttribute('aria-pressed', String(deps));
     document.getElementById('legend-deps').hidden = !deps;
-    document.getElementById('legend').hidden = deps || !(stats && stats.days > 1);
+    document.getElementById('legend').hidden = deps || !legendShown;
     if (deps) {
       clearDay();
       loadDeps().then(function () {
@@ -847,17 +888,6 @@
 
   var SVG = 'http://www.w3.org/2000/svg';
 
-  function lerpColor(t) {
-    // Mêmes couleurs que le tracé : du vert d'eau au sable puis à la terre cuite.
-    var stops = COLORS.map(function (c) {
-      return [1, 3, 5].map(function (i) { return parseInt(c.substr(i, 2), 16); });
-    });
-    var seg = t < 0.5 ? 0 : 1;
-    var u = t < 0.5 ? t / 0.5 : (t - 0.5) / 0.5;
-    var rgb = stops[seg].map(function (v, i) { return Math.round(v + (stops[seg + 1][i] - v) * u); });
-    return 'rgb(' + rgb.join(',') + ')';
-  }
-
   function renderChart(daily) {
     var box = document.getElementById('chart');
     var caption = document.getElementById('chart-caption');
@@ -877,7 +907,6 @@
       r.setAttribute('width', (bw * (1 - gap)).toFixed(3));
       r.setAttribute('y', (H - h).toFixed(3));
       r.setAttribute('height', h.toFixed(3));
-      r.setAttribute('fill', lerpColor(n > 1 ? i / (n - 1) : 1));
       r.setAttribute('tabindex', '0');
       r.setAttribute('role', 'button');
       var label = capitalize(fullDay.format(parseDate(d.date))) + ' · ' + num0.format(d.km) + ' km';
@@ -904,46 +933,100 @@
 
   // Un jour du trajet mis en avant ----------------------------------------
 
+  function dayKm(date) {
+    var d = stats && stats.daily.find(function (x) { return x.date === date; });
+    return d ? d.km : 0;
+  }
+
+  /** Le jour d'avant ou d'après (seulement ceux où le tracé existe). */
+  function stepDay(dir) {
+    if (!stats || !shownDay) return;
+    var dates = stats.daily.map(function (d) { return d.date; }).filter(hasTrack);
+    var i = dates.indexOf(shownDay) + dir;
+    if (i >= 0 && i < dates.length) showDay(dates[i], dayKm(dates[i]));
+  }
+
+  function hasTrack(date) {
+    return trackDays.some(function (f) { return f.properties.date === date; });
+  }
+
   function showDay(date, km) {
     if (depsShown) setView(false);
+    shownDay = date;
+    markBar(date);
     document.getElementById('day-chip-text').textContent =
       capitalize(fullDay.format(parseDate(date))) + ' · ' + num0.format(km) + ' km';
     document.getElementById('day-chip').hidden = false;
+    var dates = stats ? stats.daily.map(function (d) { return d.date; }).filter(hasTrack) : [];
+    dayPrev.disabled = dates.indexOf(date) <= 0;
+    dayNext.disabled = dates.indexOf(date) === -1 || dates.indexOf(date) >= dates.length - 1;
     revealMap();
     mapReady.then(function () { highlightDay(date); });
   }
 
+  /** La barre du jour choisi, foncée dans le graphique. */
+  function markBar(date) {
+    document.querySelectorAll('#chart rect').forEach(function (r) {
+      r.classList.toggle('chosen', r.dataset.date === date);
+    });
+  }
+
+  /** Le jour choisi bien visible, le reste du tracé estompé. */
   function highlightDay(date) {
     if (document.getElementById('day-chip').hidden) return;
-    var f = trackDays.find(function (x) { return x.properties.date === date; });
-    if (!map.getLayer('track-day') && map.getSource('track')) {
-      map.addLayer({
-        id: 'track-day',
-        type: 'line',
-        source: 'track',
-        layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: {
-          'line-color': '#1f2a30',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 5, 4, 12, 8]
-        }
-      });
-    }
-    if (map.getLayer('track-day')) {
-      map.setFilter('track-day', ['==', ['get', 'date'], date]);
-      map.setLayoutProperty('track-day', 'visibility', 'visible');
-      map.setPaintProperty('track', 'line-opacity', 0.35);
+    var isDay = ['==', ['get', 'date'], date];
+    if (map.getLayer('track')) {
+      map.setPaintProperty('track-casing', 'line-opacity', ['case', isDay, 0.9, 0.3]);
+      map.setPaintProperty('track', 'line-opacity', ['case', isDay, 1, 0.25]);
+      map.setPaintProperty('track-gap', 'line-opacity', ['case', isDay, 1, 0.25]);
     }
     var b = new maplibregl.LngLatBounds();
-    if (f) f.geometry.coordinates.forEach(function (line) { line.forEach(function (c) { b.extend(c); }); });
+    trackDays.forEach(function (f) {
+      if (f.properties.date !== date) return;
+      f.geometry.coordinates.forEach(function (c) { b.extend(c); });
+    });
     if (!b.isEmpty()) map.fitBounds(b, { padding: mapPadding(), maxZoom: 13, duration: 600 });
   }
 
   function clearDay() {
     document.getElementById('day-chip').hidden = true;
-    if (mapIsReady && map.getLayer('track-day')) {
-      map.setLayoutProperty('track-day', 'visibility', 'none');
+    shownDay = null;
+    markBar(null);
+    if (mapIsReady && map.getLayer('track')) {
+      map.setPaintProperty('track-casing', 'line-opacity', 0.9);
       map.setPaintProperty('track', 'line-opacity', 1);
+      map.setPaintProperty('track-gap', 'line-opacity', 1);
     }
+  }
+
+  // Nuits : une tente là où nous avons dormi ------------------------------
+
+  var TENT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 20h20L12 3Z" fill="currentColor"/>' +
+    '<path d="M12 9.5 8.2 20h7.6L12 9.5Z" fill="#fffaf2"/><path d="M12 3v2" stroke="currentColor" stroke-width="2"/></svg>';
+
+  function drawNights(list) {
+    if (!list || !list.length) return;
+    var short = new Intl.DateTimeFormat(T.locale, { day: 'numeric', month: 'long' });
+    list.forEach(function (n) {
+      var from = parseDate(n.from);
+      var to = new Date(from.getFullYear(), from.getMonth(), from.getDate() + n.nights);
+      var text = fill(n.nights > 1 ? S.night_place_many : S.night_place,
+        { nights: nights(n.nights), from: short.format(from), to: short.format(to) });
+      var el = document.createElement('div');
+      el.className = 'tent-marker';
+      el.innerHTML = TENT;
+      el.setAttribute('role', 'img');
+      el.setAttribute('aria-label', text);
+      var popup = new maplibregl.Popup({ offset: 12, closeButton: false }).setText(text);
+      new maplibregl.Marker({ element: el, anchor: 'bottom' })
+        .setLngLat([n.lon, n.lat])
+        .setPopup(popup)
+        .addTo(map);
+    });
+    // Vue de toute la France : trop de tentes, on les cache.
+    var toggle = function () { map.getContainer().classList.toggle('hide-tents', map.getZoom() < 7); };
+    map.on('zoomend', toggle);
+    toggle();
   }
 
   // Records ----------------------------------------------------------------
@@ -1029,11 +1112,36 @@
     document.getElementById('stat-days').textContent = num.format(s.days);
     document.getElementById('stat-since').textContent = shortDate.format(parseDate(s.first_date));
     document.getElementById('stats').hidden = false;
-    if (s.days > 1) {
-      document.getElementById('legend-start').textContent = shortDate.format(parseDate(s.first_date));
-      document.getElementById('legend-end').textContent = shortDate.format(parseDate(s.last_date));
-      document.getElementById('legend').hidden = false;
-    }
+    renderLegend(data.features.filter(function (f) { return f.properties.kind === 'day'; }));
+  }
+
+  /** Légende des couleurs : seulement les modes présents sur le tracé. */
+  function renderLegend(days) {
+    var legend = document.getElementById('legend');
+    var present = {};
+    var gap = false;
+    days.forEach(function (f) {
+      if (f.properties.mode) present[f.properties.mode] = true;
+      if (f.properties.gap) gap = true;
+    });
+    legend.textContent = '';
+    MODES.forEach(function (m) {
+      if (!present[m]) return;
+      legend.appendChild(legendItem(MODE_COLORS[m], T.stats['mode_' + m], false));
+    });
+    if (gap) legend.appendChild(legendItem(UNKNOWN_COLOR, T.stats.mode_gap, true));
+    legendShown = legend.children.length > 0;
+    legend.hidden = !legendShown || depsShown;
+  }
+
+  function legendItem(color, label, dashed) {
+    var item = document.createElement('span');
+    var line = document.createElement('i');
+    line.className = dashed ? 'line dashed' : 'line';
+    line.style.color = color;
+    item.appendChild(line);
+    item.appendChild(document.createTextNode(label));
+    return item;
   }
 
   function showMessage(text) {
