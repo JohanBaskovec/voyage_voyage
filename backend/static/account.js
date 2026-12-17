@@ -87,11 +87,20 @@
   // Cases « Afficher le mot de passe ».
   document.querySelectorAll('.show-pw').forEach(function (box) {
     box.addEventListener('change', function () {
-      box.form.querySelectorAll('input[name=password], input[name=current], input[name=new]').forEach(function (input) {
+      box.form.querySelectorAll('input[name=password], input[name=current], input[name=new], input[name=confirm]').forEach(function (input) {
         input.type = box.checked ? 'text' : 'password';
       });
     });
   });
+
+  // Les deux saisies du nouveau mot de passe doivent être identiques.
+  // Renvoie true (et affiche l'erreur) si elles diffèrent.
+  function mismatch(form, password, confirm) {
+    if (password === confirm) return false;
+    showError(form, T.errors.password_mismatch);
+    setTimeout(function () { form.elements.confirm.focus(); }, 0);
+    return true;
+  }
 
   // Page d'où l'on vient (après connexion) : un chemin local uniquement.
   function nextUrl() {
@@ -191,12 +200,15 @@
         .slice(0, 32);
     });
     onSubmit(inviteForm, function (v) {
+      if (mismatch(inviteForm, v.password, v.confirm)) return;
+      delete v.confirm;
       v.token = token;
       return api('POST', '/api/v1/join', v).then(done, failed);
     });
 
     var resetForm = document.getElementById('reset-form');
     onSubmit(resetForm, function (v) {
+      if (mismatch(resetForm, v.password, v.confirm)) return;
       return api('POST', '/api/v1/join', { token: token, password: v.password }).then(done, failed);
     });
   }
@@ -291,9 +303,11 @@
     });
 
     onSubmit(passwordForm, function (v) {
+      if (mismatch(passwordForm, v.new, v.confirm)) return;
       return api('POST', '/api/v1/account/password', { current: v.current, new: v.new }).then(function () {
         passwordForm.elements.current.value = '';
         passwordForm.elements.new.value = '';
+        passwordForm.elements.confirm.value = '';
         showOk(passwordForm, T.saved);
       });
     });

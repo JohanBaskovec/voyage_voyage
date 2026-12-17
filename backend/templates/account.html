@@ -59,6 +59,9 @@
         <input name="password" type="password" autocomplete="new-password" minlength="10" required>
         <small>{{ t.password_help }}</small>
       </label>
+      <label>{{ t.confirm_password }}
+        <input name="confirm" type="password" autocomplete="new-password" required>
+      </label>
       <label class="check"><input type="checkbox" class="show-pw"> {{ t.show_password }}</label>
       <p class="note">{{ t.privacy_note }}</p>
       <p class="form-error" role="alert" hidden></p>
@@ -74,6 +77,9 @@
       <label>{{ t.new_password }}
         <input name="password" type="password" autocomplete="new-password" minlength="10" required>
         <small>{{ t.password_help }}</small>
+      </label>
+      <label>{{ t.confirm_password }}
+        <input name="confirm" type="password" autocomplete="new-password" required>
       </label>
       <label class="check"><input type="checkbox" class="show-pw"> {{ t.show_password }}</label>
       <p class="form-error" role="alert" hidden></p>
@@ -117,6 +123,9 @@
       <label>{{ t.new_password }}
         <input name="new" type="password" autocomplete="new-password" minlength="10" required>
         <small>{{ t.password_help }} {{ t.password_note }}</small>
+      </label>
+      <label>{{ t.confirm_password }}
+        <input name="confirm" type="password" autocomplete="new-password" required>
       </label>
       <label class="check"><input type="checkbox" class="show-pw"> {{ t.show_password }}</label>
       <p class="form-error" role="alert" hidden></p>
