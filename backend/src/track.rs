@@ -3,6 +3,8 @@
 //! simplification (Ramer–Douglas–Peucker).
 
 use chrono::{NaiveDate, TimeZone};
+
+use crate::matching::{Leg, Paths};
 use chrono_tz::Tz;
 use serde_json::{Value, json};
 
@@ -120,8 +122,9 @@ const NOISE_MIN_STEP_RATIO: f64 = 0.6;
 /// laisse bien plus de points).
 const STAY_MAX_OUTLIERS: usize = 3;
 const STAY_OUTLIER_MAX_MS: i64 = 60 * 60_000;
-/// Tolérance de simplification du tracé (mètres).
-const SIMPLIFY_TOLERANCE_M: f64 = 10.0;
+/// Tolérance de simplification du tracé (mètres) : assez fine pour que le
+/// tracé suive les rues de près.
+const SIMPLIFY_TOLERANCE_M: f64 = 5.0;
 
 const EARTH_RADIUS_M: f64 = 6_371_008.8;
 
@@ -425,6 +428,8 @@ pub struct PublicTrack {
     pub distance_m: f64,
     pub first_date: Option<NaiveDate>,
     pub last_date: Option<NaiveDate>,
+    /// Morceaux visibles pas encore recalés sur les chemins.
+    pub pending: Vec<(RawPoint, RawPoint)>,
 }
 
 impl PublicTrack {
@@ -437,10 +442,11 @@ impl PublicTrack {
     }
 }
 
-/// Construit le tracé public à partir de points déjà filtrés par date.
-pub fn build(points: &[RawPoint], zones: &[Zone], tz: Tz) -> PublicTrack {
+/// Construit le tracé public à partir de points déjà filtrés par date. Les
+/// morceaux déjà recalés suivent les chemins (`paths`).
+pub fn build(points: &[RawPoint], zones: &[Zone], tz: Tz, paths: &Paths) -> PublicTrack {
     let cleaned = clean(points);
-    let distance_m = length_m(&cleaned);
+    let distance_m = paths.length_m(&cleaned);
     let local_date = |p: &RawPoint| {
         tz.timestamp_millis_opt(p.recorded_at)
             .single()
@@ -480,9 +486,11 @@ pub fn build(points: &[RawPoint], zones: &[Zone], tz: Tz) -> PublicTrack {
         connected = true;
     }
 
+    let mut pending = Vec::new();
     for day in &mut days {
         for segment in &mut day.segments {
-            *segment = simplify(segment, SIMPLIFY_TOLERANCE_M);
+            let followed = follow_paths(segment, paths, zones, &mut pending);
+            *segment = simplify(&followed, SIMPLIFY_TOLERANCE_M);
         }
     }
 
@@ -492,7 +500,57 @@ pub fn build(points: &[RawPoint], zones: &[Zone], tz: Tz) -> PublicTrack {
         days,
         last: last_visible,
         distance_m,
+        pending,
     }
+}
+
+/// Remplace chaque morceau d'une portion visible par son chemin, s'il est
+/// connu et ne traverse pas de zone floue. Une position entre deux chemins
+/// laisse place à sa version recalée (sinon, de petits pics vers le GPS).
+/// Les morceaux pas encore recalés sont ajoutés à `pending`.
+fn follow_paths(
+    segment: &[RawPoint],
+    paths: &Paths,
+    zones: &[Zone],
+    pending: &mut Vec<(RawPoint, RawPoint)>,
+) -> Vec<RawPoint> {
+    let legs: Vec<Option<&[(f64, f64)]>> = segment
+        .windows(2)
+        .map(|w| match paths.leg(&w[0], &w[1]) {
+            Leg::Unknown => {
+                pending.push((w[0], w[1]));
+                None
+            }
+            Leg::Straight => None,
+            Leg::Path(path) => {
+                let hidden = path
+                    .iter()
+                    .any(|&(lat, lon)| zones.iter().any(|z| z.contains(lat, lon)));
+                (!hidden).then_some(path)
+            }
+        })
+        .collect();
+    let mut out: Vec<RawPoint> = Vec::with_capacity(segment.len());
+    for (i, p) in segment.iter().enumerate() {
+        let before = i.checked_sub(1).and_then(|j| legs[j]);
+        let after = legs.get(i).copied().flatten();
+        if before.is_none() && after.is_none() {
+            out.push(*p);
+        }
+        for &(lat, lon) in after.unwrap_or_default() {
+            out.push(RawPoint {
+                recorded_at: p.recorded_at,
+                lat,
+                lon,
+                accuracy: None,
+                altitude: None,
+                speed: None,
+                activity: None,
+            });
+        }
+    }
+    out.dedup_by(|a, b| a.lat == b.lat && a.lon == b.lon);
+    out
 }
 
 /// Export GeoJSON : une entité MultiLineString par jour (propriété `t`
@@ -790,7 +848,7 @@ mod tests {
             p(24.0, 48.2, 2.0),
             p(26.0, 48.3, 2.0),
         ];
-        let track = build(&pts, &[], chrono_tz::Europe::Paris);
+        let track = build(&pts, &[], chrono_tz::Europe::Paris, &Paths::default());
         assert_eq!(track.days.len(), 2);
         // Le 2e jour commence par le dernier point du 1er.
         assert_eq!(track.days[1].segments[0][0], pts[1]);
@@ -816,7 +874,7 @@ mod tests {
             lon: 2.0,
             radius_m: 500.0,
         };
-        let track = build(&pts, &[zone], chrono_tz::Europe::Paris);
+        let track = build(&pts, &[zone], chrono_tz::Europe::Paris, &Paths::default());
         let day = &track.days[0];
         assert_eq!(day.segments.len(), 2);
         assert!(
@@ -827,14 +885,24 @@ mod tests {
         );
 
         // Si la dernière position est dans une zone, on montre la précédente.
-        let track = build(&pts[..2], &[zone], chrono_tz::Europe::Paris);
+        let track = build(
+            &pts[..2],
+            &[zone],
+            chrono_tz::Europe::Paris,
+            &Paths::default(),
+        );
         assert_eq!(track.last, Some(pts[0]));
     }
 
     #[test]
     fn geojson_shape() {
         let pts = vec![p(0.0, 48.0, 2.0), p(1.0, 48.1, 2.0)];
-        let gj = to_geojson(&build(&pts, &[], chrono_tz::Europe::Paris));
+        let gj = to_geojson(&build(
+            &pts,
+            &[],
+            chrono_tz::Europe::Paris,
+            &Paths::default(),
+        ));
         assert_eq!(gj["features"].as_array().unwrap().len(), 2);
         assert_eq!(gj["features"][0]["geometry"]["type"], "MultiLineString");
         assert_eq!(gj["features"][1]["properties"]["kind"], "last");
@@ -844,7 +912,12 @@ mod tests {
 
     #[test]
     fn empty_track() {
-        let gj = to_geojson(&build(&[], &[], chrono_tz::Europe::Paris));
+        let gj = to_geojson(&build(
+            &[],
+            &[],
+            chrono_tz::Europe::Paris,
+            &Paths::default(),
+        ));
         assert_eq!(gj["features"].as_array().unwrap().len(), 0);
         assert_eq!(gj["stats"]["days"], 0);
     }

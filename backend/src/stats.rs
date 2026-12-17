@@ -10,6 +10,7 @@ use chrono_tz::Tz;
 use serde::Serialize;
 
 use crate::departements;
+use crate::matching::Paths;
 use crate::track::{self, RawPoint, Zone, haversine_m};
 
 /// La nuit compte pour le département où l'on est à cette heure-là.
@@ -112,7 +113,7 @@ pub struct Extra {
 }
 
 /// `points` : positions brutes déjà limitées à la période publique, triées.
-pub fn compute(points: &[RawPoint], zones: &[Zone], tz: Tz, extra: Extra) -> Stats {
+pub fn compute(points: &[RawPoint], zones: &[Zone], tz: Tz, extra: Extra, paths: &Paths) -> Stats {
     let date_of = |t: i64| local_date(t, tz);
     // Mesures assez précises : elles disent que le téléphone suivait bien.
     let alive: Vec<i64> = points
@@ -141,8 +142,7 @@ pub fn compute(points: &[RawPoint], zones: &[Zone], tz: Tz, extra: Extra) -> Sta
     // Kilomètres par jour : chaque morceau compte pour le jour où il se termine.
     let mut per_day: BTreeMap<NaiveDate, f64> = BTreeMap::new();
     for w in cleaned.windows(2) {
-        *per_day.entry(date_of(w[1].recorded_at)).or_default() +=
-            haversine_m(w[0].lat, w[0].lon, w[1].lat, w[1].lon);
+        *per_day.entry(date_of(w[1].recorded_at)).or_default() += paths.leg_length_m(&w[0], &w[1]);
     }
     // Les jours sans déplacement comptent aussi : on prend toutes les
     // mesures, pas seulement les points gardés pour le tracé.
@@ -340,7 +340,7 @@ pub fn compute(points: &[RawPoint], zones: &[Zone], tz: Tz, extra: Extra) -> Sta
         first_date: day_one,
         last_date,
         days,
-        distance_km: round1(track::length_m(&cleaned) / 1000.0),
+        distance_km: round1(paths.length_m(&cleaned) / 1000.0),
         posts: extra.posts,
         photos: extra.photos,
         videos: extra.videos,
@@ -432,7 +432,7 @@ mod tests {
 
     #[test]
     fn days_kilometres_and_departements() {
-        let s = compute(&trip(), &[], Paris, Extra::default());
+        let s = compute(&trip(), &[], Paris, Extra::default(), &Paths::default());
         assert_eq!(s.days, 4);
         assert_eq!(s.daily.len(), 4);
         assert_eq!(s.daily[2].km, 0.0); // le 7 : on ne bouge pas de Tours
@@ -482,7 +482,7 @@ mod tests {
         drive(&mut p, PARIS, ORLEANS, at(5, 10, 0), 90);
         stay(&mut p, ORLEANS, at(5, 12, 0), at(5, 20, 0));
         stay(&mut p, ORLEANS, at(7, 20, 0), at(7, 21, 0));
-        let s = compute(&p, &[], Paris, Extra::default());
+        let s = compute(&p, &[], Paris, Extra::default(), &Paths::default());
         assert_eq!(visit(&s, "45").unwrap().nights, 1);
 
         // Et la dernière nuit publiée ne compte pas tant qu'on ne sait pas
@@ -490,7 +490,7 @@ mod tests {
         let mut p = Vec::new();
         drive(&mut p, PARIS, ORLEANS, at(5, 10, 0), 90);
         stay(&mut p, ORLEANS, at(5, 12, 0), at(5, 23, 0));
-        let s = compute(&p, &[], Paris, Extra::default());
+        let s = compute(&p, &[], Paris, Extra::default(), &Paths::default());
         assert_eq!(visit(&s, "45").unwrap().nights, 0);
     }
 
@@ -501,14 +501,14 @@ mod tests {
             lon: TOURS.1,
             radius_m: 1_000.0,
         };
-        let s = compute(&trip(), &[zone], Paris, Extra::default());
+        let s = compute(&trip(), &[zone], Paris, Extra::default(), &Paths::default());
         let tours = visit(&s, "37").unwrap();
         assert_eq!(tours.nights, 0);
         assert_eq!(tours.status, "crossed");
         let stay = s.records.longest_stay.as_ref().unwrap();
         assert_eq!(stay.departement.as_deref(), Some("Loiret"));
         // Les kilomètres, eux, ne changent pas.
-        let without = compute(&trip(), &[], Paris, Extra::default());
+        let without = compute(&trip(), &[], Paris, Extra::default(), &Paths::default());
         assert_eq!(s.distance_km, without.distance_km);
     }
 
@@ -520,7 +520,7 @@ mod tests {
         p[10].altitude = Some(420.0);
         p[11].altitude = Some(430.0);
         p[12].altitude = Some(425.0);
-        let s = compute(&p, &[], Paris, Extra::default());
+        let s = compute(&p, &[], Paris, Extra::default(), &Paths::default());
         let high = s.records.highest.as_ref().unwrap();
         // Médiane 425 m au-dessus de l'ellipsoïde, moins ~50 m de géoïde.
         assert_eq!(high.altitude_m, Some(380.0));
@@ -536,7 +536,7 @@ mod tests {
             photos: 5,
             videos: 1,
         };
-        let s = compute(&trip(), &[], Paris, extra);
+        let s = compute(&trip(), &[], Paris, extra, &Paths::default());
         assert_eq!(s.days, 6);
         assert_eq!(s.first_date, Some(start));
         assert_eq!((s.posts, s.photos, s.videos), (2, 5, 1));
@@ -549,7 +549,7 @@ mod tests {
             trip_start: NaiveDate::from_ymd_opt(2027, 1, 3),
             ..Extra::default()
         };
-        let s = compute(&[], &[], Paris, extra);
+        let s = compute(&[], &[], Paris, extra, &Paths::default());
         assert_eq!(s.first_date, None);
         assert_eq!(s.days, 0);
         assert!(s.daily.is_empty());

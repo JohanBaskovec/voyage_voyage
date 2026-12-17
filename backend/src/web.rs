@@ -571,8 +571,15 @@ async fn compute_public(state: &AppState) -> anyhow::Result<Public> {
         photos,
         videos,
     };
-    let track = track::build(&points, &zones, tz);
-    let stats = stats::compute(&points, &zones, tz, extra);
+    let (track, stats) = {
+        let paths = state.matcher.paths.read().unwrap();
+        (
+            track::build(&points, &zones, tz, &paths),
+            stats::compute(&points, &zones, tz, extra, &paths),
+        )
+    };
+    // Les morceaux pas encore recalés le seront en arrière-plan.
+    state.matcher.request(track.pending.clone());
     let mut track = track::to_geojson(&track);
     // Le compteur de jours part de la date de départ, si elle est choisie.
     track["stats"]["days"] = stats.days.into();

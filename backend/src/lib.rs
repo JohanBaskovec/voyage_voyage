@@ -8,6 +8,7 @@ pub mod db;
 pub mod departements;
 pub mod error;
 pub mod markdown;
+pub mod matching;
 pub mod messages;
 pub mod pages;
 pub mod photos;
@@ -41,13 +42,17 @@ pub struct AppState {
     /// Limite le débit des commentaires et des messages, par compte.
     pub action_limiter: Arc<RateLimiter>,
     pub track_cache: Arc<TrackCache>,
+    /// Tracé qui suit les chemins (Valhalla).
+    pub matcher: Arc<matching::Matcher>,
     /// Sérialise les écritures des vidéos envoyées par morceaux.
     pub upload_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl AppState {
     pub fn new(db: SqlitePool, config: Config) -> Self {
+        let matcher = Arc::new(matching::Matcher::new(config.valhalla_url.clone()));
         AppState {
+            matcher,
             db,
             config: Arc::new(config),
             // 10 échecs par quart d'heure, par IP et par identifiant.

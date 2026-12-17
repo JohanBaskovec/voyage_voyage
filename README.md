@@ -47,6 +47,19 @@ deploy/    Le serveur sur le VPS : mise en ligne, comptes, sauvegardes
   vitesse GPS et l'activité du téléphone servent d'arbitres (un point qui
   roule vraiment n'est jamais retiré). Le filtre s'applique aussi aux points
   déjà enregistrés : 30 h de bruit simulé passaient de ≈ 47 km à 0 m.
+- **Tracé sur les chemins** : entre deux points GPS, le site dessine la rue,
+  le chemin ou la route suivis plutôt qu'une ligne droite à travers les
+  bâtiments. Le serveur demande le recalage à
+  [Valhalla](https://github.com/valhalla/valhalla), installé sur le VPS
+  avec la carte OpenStreetMap de la France (`VOYAGE_VALHALLA_URL`). Le
+  mode de déplacement (à pied, à vélo, en voiture) vient de l'activité du
+  téléphone, sinon de la vitesse. La ligne droite reste quand il n'y a pas
+  de chemin (forêt, plage, champ : Valhalla ne trouve rien, ou un détour
+  absurde), en train ou en avion, après un trou d'enregistrement, ou quand
+  la position recalée est trop loin du point GPS. Chaque morceau est
+  calculé une fois et gardé dans la base ; sans Valhalla, le site garde les
+  lignes droites et rattrape le retard quand il revient. Les kilomètres
+  comptent le chemin suivi.
 - Sauvegarde quotidienne et cohérente de la base (`VACUUM INTO`).
 
 ## Étape 2 : les posts (fait)
@@ -189,10 +202,15 @@ qui change à chaque build : pratique pour essayer, pas pour le voyage.
 
 ```bash
 cd backend
+eval "$(tests/valhalla.sh)"   # facultatif : Valhalla de test (Docker)
 cargo test
 cargo run -- user add johan --display-name Johan   # crée ./data/voyage.sqlite
 cargo run -- serve                                  # http://127.0.0.1:8080
 ```
+
+Sans `VOYAGE_TEST_VALHALLA`, le test du tracé sur les chemins
+(`tests/matching.rs`) est sauté ; la CI lance toujours Valhalla, sur la
+petite carte du Liechtenstein qui sert aux tests de Valhalla.
 
 Les tests du site (Playwright, dans un vrai Chromium) lancent eux-mêmes un
 serveur vierge sur le port 8099 (`e2e/start-server.sh`, deux comptes

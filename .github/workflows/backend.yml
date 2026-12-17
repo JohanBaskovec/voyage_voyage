@@ -29,6 +29,9 @@ jobs:
           workspaces: backend
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
+      # Valhalla pour les tests du tracé sur les chemins (tests/matching.rs).
+      - name: Valhalla de test
+        run: tests/valhalla.sh | sed 's/^export //' >> "$GITHUB_ENV"
       - run: cargo test
       # Tests du site dans un vrai navigateur, contre un serveur de test.
       - run: cargo build

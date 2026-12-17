@@ -106,7 +106,15 @@ async fn serve(pool: sqlx::SqlitePool, config: Config) -> anyhow::Result<()> {
         config.backup_keep,
     );
     let bind = config.bind;
-    let app = voyage::router(AppState::new(pool, config));
+    let state = AppState::new(pool, config);
+    // Tracé qui suit les chemins : résultats déjà calculés, puis la suite en
+    // arrière-plan.
+    state.matcher.load(&state.db).await?;
+    let cache = state.track_cache.clone();
+    voyage::matching::spawn(state.matcher.clone(), state.db.clone(), move || {
+        cache.clear()
+    });
+    let app = voyage::router(state);
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .with_context(|| format!("cannot listen on {bind}"))?;

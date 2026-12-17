@@ -81,6 +81,12 @@ pub struct Config {
     /// Nombre de sauvegardes quotidiennes conservées.
     #[arg(long, env = "VOYAGE_BACKUP_KEEP", default_value_t = 7, global = true)]
     pub backup_keep: usize,
+
+    /// Adresse de Valhalla (ex. http://127.0.0.1:8002), pour que le tracé
+    /// suive les chemins. Sans elle, le tracé relie les positions en ligne
+    /// droite.
+    #[arg(long, env = "VOYAGE_VALHALLA_URL", global = true)]
+    pub valhalla_url: Option<String>,
 }
 
 impl Config {
@@ -114,6 +120,7 @@ impl Config {
             trust_proxy: false,
             backup_hour_utc: 2,
             backup_keep: 7,
+            valhalla_url: None,
         }
     }
 }
