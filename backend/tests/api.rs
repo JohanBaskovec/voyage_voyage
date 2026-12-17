@@ -151,7 +151,7 @@ async fn logout_and_revoke_devices() {
 
 #[tokio::test]
 async fn upload_points_is_idempotent_and_validated() {
-    let (_, app) = setup().await;
+    let (state, app) = setup().await;
     let token = login(&app).await;
     let now = now_ms();
     let batch = json!({"points": [
@@ -178,6 +178,37 @@ async fn upload_points_is_idempotent_and_validated() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // L'activité détectée par le téléphone est enregistrée ; une valeur
+    // inconnue (future version de l'appli) est ignorée, pas refusée.
+    let mut still = point("e", now - 70 * H, 45.2, 3.0);
+    still["activity"] = json!("still");
+    let mut unknown = point("f", now - 69 * H, 45.3, 3.0);
+    unknown["activity"] = json!("teleporting");
+    let (status, body) = send(
+        &app,
+        post(
+            "/api/v1/points",
+            Some(&token),
+            json!({"points": [still, unknown]}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let activities: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT client_id, activity FROM points ORDER BY client_id")
+            .fetch_all(&state.db)
+            .await
+            .unwrap();
+    assert_eq!(
+        activities,
+        [
+            ("a".into(), None),
+            ("b".into(), None),
+            ("e".into(), Some("still".into())),
+            ("f".into(), None),
+        ]
+    );
 
     let (status, _) = send(
         &app,

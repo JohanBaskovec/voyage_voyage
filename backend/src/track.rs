@@ -13,6 +13,60 @@ pub struct RawPoint {
     pub lon: f64,
     pub accuracy: Option<f64>,
     pub altitude: Option<f64>,
+    /// Vitesse mesurée par le GPS (effet Doppler), en m/s.
+    pub speed: Option<f64>,
+    /// Activité détectée par les capteurs du téléphone.
+    pub activity: Option<Activity>,
+}
+
+/// Ce que fait le téléphone d'après ses capteurs (accéléromètre…), envoyé
+/// par l'appli avec chaque position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Activity {
+    Still,
+    Walking,
+    Running,
+    Cycling,
+    Vehicle,
+}
+
+impl Activity {
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "still" => Self::Still,
+            "walking" => Self::Walking,
+            "running" => Self::Running,
+            "cycling" => Self::Cycling,
+            "vehicle" => Self::Vehicle,
+            _ => return None,
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Still => "still",
+            Self::Walking => "walking",
+            Self::Running => "running",
+            Self::Cycling => "cycling",
+            Self::Vehicle => "vehicle",
+        }
+    }
+}
+
+impl RawPoint {
+    /// Le téléphone dit qu'il ne bouge pas (capteurs ou vitesse GPS nulle).
+    fn says_still(&self) -> bool {
+        self.activity == Some(Activity::Still) || self.speed.is_some_and(|s| s < STILL_SPEED_MPS)
+    }
+
+    /// Le téléphone dit qu'il se déplace vraiment. La marche n'en fait pas
+    /// partie : on marche aussi dans un appartement.
+    fn says_moving(&self) -> bool {
+        matches!(
+            self.activity,
+            Some(Activity::Running | Activity::Cycling | Activity::Vehicle)
+        ) || self.speed.is_some_and(|s| s >= MOVING_SPEED_MPS)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -36,6 +90,36 @@ const MAX_SPEED_MPS: f64 = 97.0;
 /// Distance minimale entre deux points gardés : évite les « étoiles »
 /// dessinées par le bruit GPS quand on ne bouge pas (mètres).
 const MIN_STEP_M: f64 = 25.0;
+/// Quand le téléphone se dit immobile, un saut plus court que ça est du
+/// bruit (mètres). Un vrai déplacement finit toujours par le dépasser, même
+/// si les capteurs se trompent (téléphone posé sur la tablette d'un train).
+const STILL_JUMP_M: f64 = 300.0;
+/// En dessous, la vitesse GPS dit « immobile » ; au-dessus de la seconde,
+/// « en mouvement » (m/s).
+const STILL_SPEED_MPS: f64 = 0.3;
+const MOVING_SPEED_MPS: f64 = 1.0;
+/// Un aller-retour éclair A → B → A (en moins de 5 minutes, avec B au moins
+/// deux fois plus loin que le retour) est un pic de bruit.
+const SPIKE_MAX_MS: i64 = 5 * 60_000;
+const SPIKE_MIN_M: f64 = 50.0;
+/// … 20 minutes si A ou C est un arrêt, sans limite si les deux le sont.
+const SPIKE_NEAR_STAY_MAX_MS: i64 = 20 * 60_000;
+/// Au début ou à la fin des données, un point à moins de 1 km d'un arrêt,
+/// sans signe de mouvement, est traité comme un pic.
+const EDGE_SPIKE_MAX_M: f64 = 1000.0;
+/// Rester au moins 10 minutes dans un rayon de 250 m, c'est un arrêt : tous
+/// les points (le bruit du Wi-Fi à l'intérieur dessine des zigzags de
+/// plusieurs centaines de mètres) sont remplacés par leur position médiane.
+const STAY_RADIUS_M: f64 = 250.0;
+const STAY_MIN_MS: i64 = 10 * 60_000;
+const STAY_MIN_POINTS: usize = 3;
+/// Voir `looks_like_noise`.
+const NOISE_MIN_STEP_RATIO: f64 = 0.6;
+/// Pendant un arrêt, on tolère trois points aberrants d'affilée, s'ils sont
+/// suivis d'un retour en moins d'une heure (un vrai aller-retour d'une heure
+/// laisse bien plus de points).
+const STAY_MAX_OUTLIERS: usize = 3;
+const STAY_OUTLIER_MAX_MS: i64 = 60 * 60_000;
 /// Tolérance de simplification du tracé (mètres).
 const SIMPLIFY_TOLERANCE_M: f64 = 10.0;
 
@@ -52,6 +136,14 @@ pub fn haversine_m(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
 /// Supprime les points imprécis, les sauts impossibles et le bruit à l'arrêt.
 /// Les points doivent être triés par date.
 pub fn clean(points: &[RawPoint]) -> Vec<RawPoint> {
+    let once = collapse_stays(&remove_spikes(filter(points)));
+    // Seconde passe : les pics restés entre deux arrêts au même endroit
+    // disparaissent, et ces arrêts fusionnent.
+    collapse_stays(&remove_spikes(once))
+}
+
+/// Premier tri, point par point, par rapport au dernier point gardé.
+fn filter(points: &[RawPoint]) -> Vec<RawPoint> {
     let mut kept: Vec<RawPoint> = Vec::with_capacity(points.len());
     for p in points {
         if !p.lat.is_finite() || !p.lon.is_finite() {
@@ -60,10 +152,22 @@ pub fn clean(points: &[RawPoint]) -> Vec<RawPoint> {
         if p.accuracy.is_some_and(|a| a > MAX_ACCURACY_M) {
             continue;
         }
+        // Cohérence avec la vitesse GPS : si ce point a une vitesse mesurée
+        // et que le saut depuis le précédent est bien plus grand qu'elle ne
+        // le permet, c'est le précédent (sans signe de mouvement) qui était faux.
+        if let Some(last) = kept.last()
+            && !last.says_moving()
+            && incoherent_jump(last, p)
+        {
+            kept.pop();
+        }
         if let Some(last) = kept.last() {
             let d = haversine_m(last.lat, last.lon, p.lat, p.lon);
             let min_step = MIN_STEP_M.max(p.accuracy.unwrap_or(0.0));
             if d < min_step {
+                continue;
+            }
+            if p.says_still() && d < STILL_JUMP_M {
                 continue;
             }
             let dt = (p.recorded_at - last.recorded_at) as f64 / 1000.0;
@@ -74,6 +178,177 @@ pub fn clean(points: &[RawPoint]) -> Vec<RawPoint> {
         kept.push(*p);
     }
     kept
+}
+
+fn incoherent_jump(from: &RawPoint, to: &RawPoint) -> bool {
+    let Some(speed) = to.speed else {
+        return false;
+    };
+    let dt = (to.recorded_at - from.recorded_at) as f64 / 1000.0;
+    let d = haversine_m(from.lat, from.lon, to.lat, to.lon);
+    let margin = from.accuracy.unwrap_or(0.0) + to.accuracy.unwrap_or(0.0);
+    d > SPIKE_MIN_M * 2.0 && d > (3.0 * speed + 2.0) * dt.max(0.0) + margin
+}
+
+/// Retire les pics A → B → C où B part loin puis revient aussitôt près de A,
+/// sauf si le téléphone dit qu'il bougeait vraiment en B (lacets de montagne).
+/// Si le téléphone était immobile en A ou en C, B peut être plus lent.
+fn remove_spikes(points: Vec<RawPoint>) -> Vec<RawPoint> {
+    let mut out: Vec<RawPoint> = Vec::with_capacity(points.len());
+    for c in points {
+        if let [.., a, b] = out[..] {
+            let ab = haversine_m(a.lat, a.lon, b.lat, b.lon);
+            let bc = haversine_m(b.lat, b.lon, c.lat, c.lon);
+            let ac = haversine_m(a.lat, a.lon, c.lat, c.lon);
+            let out_and_back = ab.min(bc);
+            // Près d'un arrêt, le pic peut être plus lent.
+            let window = match (a.says_still(), c.says_still()) {
+                (true, true) => i64::MAX,
+                (true, false) | (false, true) => SPIKE_NEAR_STAY_MAX_MS,
+                (false, false) => SPIKE_MAX_MS,
+            };
+            if c.recorded_at - a.recorded_at <= window
+                && out_and_back > SPIKE_MIN_M
+                && out_and_back > 2.0 * ac
+                && !b.says_moving()
+            {
+                out.pop();
+            }
+        }
+        out.push(c);
+    }
+    // Aux deux bouts, un point isolé à côté d'un arrêt est aussi du bruit
+    // (sinon la dernière position publique pourrait tomber dessus).
+    if let [a, b, ..] = out[..]
+        && is_edge_spike(&b, &a)
+    {
+        out.remove(0);
+    }
+    if let [.., a, b] = out[..]
+        && is_edge_spike(&a, &b)
+    {
+        out.pop();
+    }
+    out
+}
+
+fn is_edge_spike(still: &RawPoint, p: &RawPoint) -> bool {
+    let d = haversine_m(still.lat, still.lon, p.lat, p.lon);
+    still.says_still() && !p.says_moving() && d > SPIKE_MIN_M && d < EDGE_SPIKE_MAX_M
+}
+
+/// Remplace chaque arrêt (au moins `STAY_MIN_MS` dans `STAY_RADIUS_M`) par
+/// deux points à sa position médiane : l'arrivée et le départ.
+fn collapse_stays(points: &[RawPoint]) -> Vec<RawPoint> {
+    let mut out = Vec::with_capacity(points.len());
+    let mut i = 0;
+    while i < points.len() {
+        let members = grow_stay(points, i);
+        let (first, last) = (points[i], points[*members.last().unwrap()]);
+        let center = median(points, &members);
+        if members.len() < STAY_MIN_POINTS
+            || last.recorded_at - first.recorded_at < STAY_MIN_MS
+            || !looks_like_noise(points, &members, &center)
+        {
+            out.push(first);
+            i += 1;
+            continue;
+        }
+        out.push(RawPoint {
+            recorded_at: first.recorded_at,
+            ..center
+        });
+        out.push(RawPoint {
+            recorded_at: last.recorded_at,
+            ..center
+        });
+        i = members.last().unwrap() + 1;
+    }
+    out
+}
+
+/// Indices des points qui restent près du centre (médiane, insensible aux
+/// points aberrants) de ceux qui commencent en `start`. Quelques points
+/// aberrants suivis d'un retour sont ignorés.
+fn grow_stay(points: &[RawPoint], start: usize) -> Vec<usize> {
+    let mut members = vec![start];
+    if points[start].says_moving() {
+        return members;
+    }
+    let (mut lats, mut lons) = (vec![points[start].lat], vec![points[start].lon]);
+    let mut j = start + 1;
+    while j < points.len() {
+        let (lat, lon) = (lats[lats.len() / 2], lons[lons.len() / 2]);
+        // Un point en mouvement (vitesse GPS…) termine l'arrêt, même s'il est
+        // encore proche : sinon une promenade lente serait prise pour du bruit.
+        let near =
+            |p: &RawPoint| !p.says_moving() && haversine_m(lat, lon, p.lat, p.lon) <= STAY_RADIUS_M;
+        let before = points[j - 1].recorded_at;
+        let Some(k) = (j..points.len().min(j + 1 + STAY_MAX_OUTLIERS)).find(|&k| {
+            near(&points[k]) && (k == j || points[k].recorded_at - before <= STAY_OUTLIER_MAX_MS)
+        }) else {
+            break;
+        };
+        members.push(k);
+        insert_sorted(&mut lats, points[k].lat);
+        insert_sorted(&mut lons, points[k].lon);
+        j = k + 1;
+    }
+    members
+}
+
+/// Le bruit saute d'un bout à l'autre de l'arrêt ; une promenade lente
+/// (sans vitesse GPS) avance à petits pas réguliers et reste un trajet. On
+/// compare la longueur moyenne d'un pas à la distance moyenne au centre :
+/// environ 1,4 pour des points tirés au hasard dans un disque, bien moins
+/// pour une marche. Tous les points doivent aussi rester près du centre
+/// final (le centre a pu suivre la marche).
+fn looks_like_noise(points: &[RawPoint], members: &[usize], center: &RawPoint) -> bool {
+    let to_center = |k: usize| haversine_m(center.lat, center.lon, points[k].lat, points[k].lon);
+    if members.iter().any(|&k| to_center(k) > STAY_RADIUS_M) {
+        return false;
+    }
+    let spread = members.iter().map(|&k| to_center(k)).sum::<f64>() / members.len() as f64;
+    if spread < SPIKE_MIN_M {
+        return true;
+    }
+    let steps = members
+        .windows(2)
+        .map(|w| {
+            let (a, b) = (&points[w[0]], &points[w[1]]);
+            haversine_m(a.lat, a.lon, b.lat, b.lon)
+        })
+        .sum::<f64>()
+        / (members.len() - 1) as f64;
+    steps >= NOISE_MIN_STEP_RATIO * spread
+}
+
+fn insert_sorted(v: &mut Vec<f64>, x: f64) {
+    let at = v.partition_point(|&y| y < x);
+    v.insert(at, x);
+}
+
+fn median(points: &[RawPoint], members: &[usize]) -> RawPoint {
+    fn mid(mut v: Vec<f64>) -> Option<f64> {
+        if v.is_empty() {
+            return None;
+        }
+        v.sort_by(f64::total_cmp);
+        Some(v[v.len() / 2])
+    }
+    let values = |f: fn(&RawPoint) -> Option<f64>| -> Vec<f64> {
+        members.iter().filter_map(|&i| f(&points[i])).collect()
+    };
+    let first = points[members[0]];
+    RawPoint {
+        lat: mid(values(|p| Some(p.lat))).unwrap_or(first.lat),
+        lon: mid(values(|p| Some(p.lon))).unwrap_or(first.lon),
+        accuracy: mid(values(|p| p.accuracy)),
+        altitude: mid(values(|p| p.altitude)),
+        speed: None,
+        activity: Some(Activity::Still),
+        ..first
+    }
 }
 
 /// Longueur totale d'une suite de points, en mètres.
@@ -286,6 +561,8 @@ mod tests {
             lon,
             accuracy: Some(10.0),
             altitude: None,
+            speed: None,
+            activity: None,
         }
     }
 
@@ -308,6 +585,188 @@ mod tests {
         ];
         let out = clean(&pts);
         assert_eq!(out, vec![pts[0], pts[4]]);
+    }
+
+    /// Petit générateur pseudo-aléatoire reproductible.
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self) -> f64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 11) as f64 / (1u64 << 53) as f64
+        }
+    }
+
+    const HOME: (f64, f64) = (43.2951, -0.3708);
+    /// Mètres → degrés de latitude (et de longitude à cette latitude).
+    const M_LAT: f64 = 1.0 / 111_195.0;
+    const M_LON: f64 = 1.0 / 80_950.0;
+
+    /// Le téléphone posé dans l'appartement : le Wi-Fi place les points
+    /// jusqu'à 180 m autour, avec parfois un pic à 450 m. L'appli n'enregistre
+    /// que les sauts de plus de 100 m (toutes les 30 s au plus) et un point
+    /// toutes les 15 minutes sinon.
+    fn indoor(out: &mut Vec<RawPoint>, rng: &mut Lcg, from_h: f64, hours: f64) {
+        let mut t = from_h;
+        let mut last = HOME;
+        while t < from_h + hours {
+            t += (30.0 + rng.next() * 600.0) / 3600.0;
+            let spike = rng.next() < 0.05;
+            let r = if spike { 450.0 } else { rng.next() * 180.0 };
+            let a = rng.next() * std::f64::consts::TAU;
+            let pos = (HOME.0 + r * a.sin() * M_LAT, HOME.1 + r * a.cos() * M_LON);
+            let jump = haversine_m(last.0, last.1, pos.0, pos.1);
+            if jump < 100.0 && rng.next() < 0.8 {
+                continue;
+            }
+            let mut q = p(t, pos.0, pos.1);
+            q.accuracy = Some(20.0 + rng.next() * 60.0);
+            out.push(q);
+            last = pos;
+        }
+    }
+
+    #[test]
+    fn indoor_jitter_collapses_to_one_place() {
+        let mut rng = Lcg(42);
+        let mut pts = Vec::new();
+        indoor(&mut pts, &mut rng, 0.0, 30.0);
+        assert!(pts.len() > 50, "{}", pts.len());
+        assert!(
+            length_m(&filter(&pts)) > 5_000.0,
+            "le bruit doit être visible avant"
+        );
+
+        let out = clean(&pts);
+        assert!(length_m(&out) < 100.0, "{} m", length_m(&out));
+        let last = out.last().unwrap();
+        assert!(haversine_m(HOME.0, HOME.1, last.lat, last.lon) < 60.0);
+        assert_eq!(out.len(), 2);
+        // L'arrivée et le départ de l'arrêt gardent leurs heures (à un pic
+        // près au début).
+        assert!(out[0].recorded_at - pts[0].recorded_at < 15 * 60_000);
+        assert_eq!(last.recorded_at, pts.last().unwrap().recorded_at);
+    }
+
+    #[test]
+    fn a_real_walk_from_home_is_kept() {
+        // Avec la vitesse GPS (toujours là dehors), la marche est toujours
+        // gardée ; il reste parfois un pic de bruit à côté. Sans vitesse,
+        // la marche est presque toujours gardée.
+        let runs = |speed| (1..200).map(move |seed| walk_from_home(seed, speed));
+        assert!(runs(Some(1.4)).all(|(len, north)| len > 1_000.0 && north > 500.0));
+        let clean_runs = runs(Some(1.4)).filter(|&(len, _)| len < 1_750.0).count();
+        assert!(clean_runs >= 185, "{clean_runs}");
+        let kept = runs(None)
+            .filter(|&(len, north)| (1_000.0..2_300.0).contains(&len) && north > 500.0)
+            .count();
+        assert!(kept >= 180, "{kept}");
+    }
+
+    #[test]
+    fn indoor_jitter_many_seeds() {
+        let mut lengths: Vec<f64> = (1..200)
+            .map(|seed| {
+                let mut rng = Lcg(seed);
+                let mut pts = Vec::new();
+                indoor(&mut pts, &mut rng, 0.0, 30.0);
+                length_m(&clean(&pts))
+            })
+            .collect();
+        lengths.sort_by(f64::total_cmp);
+        // 30 h de bruit : environ 47 km dessinés avant ce filtre.
+        assert!(lengths[190] < 150.0, "{lengths:?}");
+        assert!(lengths[198] < 2_000.0, "{lengths:?}");
+    }
+
+    /// Longueur du tracé nettoyé et point le plus au nord (mètres).
+    fn walk_from_home(seed: u64, speed: Option<f64>) -> (f64, f64) {
+        let mut rng = Lcg(seed);
+        let mut pts = Vec::new();
+        indoor(&mut pts, &mut rng, 0.0, 2.0);
+        // Aller-retour à pied jusqu'à 600 m au nord : 1,4 m/s, un point toutes
+        // les 30 s (42 m).
+        let start = pts.last().unwrap().recorded_at;
+        for k in 1..=28 {
+            let d = if k <= 14 { k } else { 28 - k } as f64 * 42.0;
+            let mut q = p(0.0, HOME.0 + d * M_LAT, HOME.1);
+            q.recorded_at = start + k * 30_000;
+            q.speed = speed;
+            pts.push(q);
+        }
+        indoor(&mut pts, &mut rng, 2.3, 2.0);
+
+        let out = clean(&pts);
+        let north = out.iter().map(|q| q.lat).fold(f64::MIN, f64::max);
+        (length_m(&out), (north - HOME.0) / M_LAT)
+    }
+
+    #[test]
+    fn still_phone_ignores_small_jumps_but_not_a_train() {
+        let mut pts = vec![p(0.0, 48.0, 2.0)];
+        for (k, dlat) in [(1, 0.0015), (2, -0.001), (3, 0.002)] {
+            let mut q = p(k as f64 * 0.1, 48.0 + dlat, 2.0);
+            q.activity = Some(Activity::Still);
+            pts.push(q);
+        }
+        // Le téléphone posé sur la tablette d'un train se croit immobile,
+        // mais avance de plusieurs kilomètres : on garde.
+        for k in 1..=3 {
+            let mut q = p(0.3 + k as f64 * 0.05, 48.0 + k as f64 * 0.03, 2.0);
+            q.activity = Some(Activity::Still);
+            pts.push(q);
+        }
+        let out = clean(&pts);
+        assert_eq!(out, [&pts[..1], &pts[4..]].concat());
+    }
+
+    #[test]
+    fn spikes_are_removed_unless_really_moving() {
+        let a = p(0.0, 48.0, 2.0);
+        let b = p(0.02, 48.004, 2.0); // 445 m, 72 s plus tard
+        let c = p(0.04, 48.0003, 2.0); // revient à 33 m de A
+        let d = p(1.0, 48.05, 2.0);
+        assert_eq!(clean(&[a, b, c, d]), vec![a, c, d]);
+
+        // Lacet de montagne : la voiture roule vraiment (vitesse GPS).
+        let b = RawPoint {
+            speed: Some(12.0),
+            ..b
+        };
+        assert_eq!(clean(&[a, b, c, d]), vec![a, b, c, d]);
+    }
+
+    #[test]
+    fn a_point_contradicting_the_next_gps_speed_is_dropped() {
+        let a = p(0.0, 48.0, 2.0);
+        let b = p(0.5, 48.004, 2.0); // 445 m plus loin, sans vitesse
+        let mut c = p(0.51, 48.0006, 2.0); // 36 s après, revenu près de A…
+        c.speed = Some(1.2); // … à pied : B était faux.
+        assert_eq!(clean(&[a, b, c]), vec![a, c]);
+
+        // Une voiture qui s'arrête : rien n'est retiré.
+        let b = RawPoint {
+            speed: Some(14.0),
+            ..b
+        };
+        c.speed = Some(0.0);
+        assert_eq!(clean(&[a, b, c]), vec![a, b, c]);
+    }
+
+    #[test]
+    fn activity_names() {
+        for a in [
+            Activity::Still,
+            Activity::Walking,
+            Activity::Running,
+            Activity::Cycling,
+            Activity::Vehicle,
+        ] {
+            assert_eq!(Activity::parse(a.as_str()), Some(a));
+        }
+        assert_eq!(Activity::parse("teleporting"), None);
     }
 
     #[test]

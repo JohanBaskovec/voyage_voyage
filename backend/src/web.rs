@@ -512,8 +512,16 @@ async fn public_stats(State(state): State<AppState>) -> AppResult<Response> {
     Ok(cached_json(public_data(&state).await?.stats))
 }
 
-/// recorded_at, lat, lon, accuracy, altitude
-type PointRow = (i64, f64, f64, Option<f64>, Option<f64>);
+#[derive(sqlx::FromRow)]
+struct PointRow {
+    recorded_at: i64,
+    lat: f64,
+    lon: f64,
+    accuracy: Option<f64>,
+    altitude: Option<f64>,
+    speed: Option<f64>,
+    activity: Option<String>,
+}
 
 async fn compute_public(state: &AppState) -> anyhow::Result<Public> {
     let cutoff = now_ms() - settings::public_delay_hours(state).await? * 3_600_000;
@@ -527,7 +535,7 @@ async fn compute_public(state: &AppState) -> anyhow::Result<Public> {
         })
         .map_or(i64::MIN, |dt| dt.timestamp_millis());
     let rows: Vec<PointRow> = sqlx::query_as(
-        "SELECT recorded_at, lat, lon, accuracy, altitude FROM points
+        "SELECT recorded_at, lat, lon, accuracy, altitude, speed, activity FROM points
          WHERE recorded_at <= ? AND recorded_at >= ? ORDER BY recorded_at",
     )
     .bind(cutoff)
@@ -536,12 +544,14 @@ async fn compute_public(state: &AppState) -> anyhow::Result<Public> {
     .await?;
     let points: Vec<RawPoint> = rows
         .into_iter()
-        .map(|(recorded_at, lat, lon, accuracy, altitude)| RawPoint {
-            recorded_at,
-            lat,
-            lon,
-            accuracy,
-            altitude,
+        .map(|r| RawPoint {
+            recorded_at: r.recorded_at,
+            lat: r.lat,
+            lon: r.lon,
+            accuracy: r.accuracy,
+            altitude: r.altitude,
+            speed: r.speed,
+            activity: r.activity.as_deref().and_then(track::Activity::parse),
         })
         .collect();
 

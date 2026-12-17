@@ -12,6 +12,7 @@ use crate::auth::{self, AuthUser, ClientIp, User};
 use crate::db::now_ms;
 use crate::error::{AppError, AppResult};
 use crate::settings;
+use crate::track::Activity;
 
 /// Nombre maximal de points par envoi.
 pub const MAX_POINTS_PER_BATCH: usize = 1000;
@@ -236,6 +237,10 @@ struct PointIn {
     altitude: Option<f64>,
     speed: Option<f64>,
     bearing: Option<f64>,
+    /// Activité détectée par le téléphone ; une valeur inconnue est ignorée
+    /// (pour qu'une future version de l'appli ne bloque pas l'envoi).
+    #[serde(default)]
+    activity: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -288,8 +293,8 @@ async fn upload_points(
     for p in &req.points {
         let result = sqlx::query(
             "INSERT INTO points (client_id, user_id, device_id, recorded_at, lat, lon,
-                                 accuracy, altitude, speed, bearing, received_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                 accuracy, altitude, speed, bearing, activity, received_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (client_id) DO NOTHING",
         )
         .bind(&p.client_id)
@@ -302,6 +307,12 @@ async fn upload_points(
         .bind(p.altitude)
         .bind(p.speed)
         .bind(p.bearing)
+        .bind(
+            p.activity
+                .as_deref()
+                .and_then(Activity::parse)
+                .map(Activity::as_str),
+        )
         .bind(now)
         .execute(&mut *tx)
         .await?;

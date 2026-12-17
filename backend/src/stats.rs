@@ -382,6 +382,8 @@ mod tests {
             lon,
             accuracy: Some(10.0),
             altitude: Some(150.0),
+            speed: None,
+            activity: None,
         }
     }
 
