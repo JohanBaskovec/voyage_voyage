@@ -1,0 +1,97 @@
+# Chaque modification de la branche dev : tests, puis compilation du serveur,
+# publiée dans la release « dev-build ». GitHub n'a aucun accès au VPS : c'est
+# le VPS qui vient chercher le programme (dev-update), après avoir vérifié la
+# preuve de GitHub qu'il a été compilé ici, depuis ce commit. La mise en ligne
+# se fait à la main, avec `deploy-live voyage`, une fois dev copiée sur main.
+# Voir docs/live.md du dépôt https://github.com/JohanBaskovec/server.
+#
+# Ce fichier et la branche dev sont ce que le VPS vérifie : ne pas les renommer.
+name: Dev build
+
+on:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+concurrency: # seul le dernier commit compte
+  group: dev-build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      id-token: write # pour la preuve ci-dessous
+      attestations: write
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+          rustup target add x86_64-unknown-linux-musl
+          sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      # Tests du site dans un vrai navigateur, contre un serveur de test.
+      - run: cargo build
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      - name: Tests du site (Playwright)
+        working-directory: e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npx playwright test
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: rapport-tests-site
+          path: e2e/playwright-report
+          retention-days: 14
+      # Programme statique : il tourne sur n'importe quel Linux x86_64.
+      - run: cargo build --release --target x86_64-unknown-linux-musl
+      - run: tar -czf ../build.tar.gz -C target/x86_64-unknown-linux-musl/release voyage
+      # Preuve publique, signée par GitHub, que ce programme a été compilé ici
+      # depuis ce commit. dev-update et deploy-live la vérifient sur le VPS.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: backend/target/x86_64-unknown-linux-musl/release/voyage
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build
+          path: build.tar.gz
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # la release seulement
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view dev-build >/dev/null 2>&1 ||
+            gh release create dev-build --prerelease --target "$GITHUB_SHA" --title "Dernière compilation de dev" --notes "Compilée depuis la branche dev. Remplacée à chaque compilation."
+          echo "$GITHUB_SHA $(sha256sum build.tar.gz | cut -d' ' -f1)" >version.txt
+          gh release upload dev-build build.tar.gz --clobber
+          gh release upload dev-build version.txt --clobber # en dernier : le VPS regarde celui-ci

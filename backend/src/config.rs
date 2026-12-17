@@ -5,7 +5,8 @@ use chrono_tz::Tz;
 use clap::Args;
 
 /// Réglages du serveur. Chaque option peut aussi être donnée par variable
-/// d'environnement (voir `deploy/voyage.env.example`).
+/// d'environnement (sur le VPS : `etc/voyage/voyage.env` du dépôt
+/// https://github.com/JohanBaskovec/server).
 #[derive(Args, Debug, Clone)]
 pub struct Config {
     /// Dossier des données : base SQLite, sauvegardes, plus tard les médias.

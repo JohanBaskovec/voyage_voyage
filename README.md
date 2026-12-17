@@ -7,7 +7,7 @@ carte.
 ```
 android/   Appli Android (Kotlin, Jetpack Compose)
 backend/   Serveur et site public (Rust : Axum, SQLite, MapLibre)
-deploy/    Fichiers d'installation sur le VPS (Caddy, systemd)
+deploy/    Le serveur sur le VPS : mise en ligne, comptes, sauvegardes
 ```
 
 ## Étape 1 : le suivi GPS et la carte (fait)
@@ -94,8 +94,8 @@ deploy/    Fichiers d'installation sur le VPS (Caddy, systemd)
 
 ## Installer le serveur
 
-Le serveur se déploie automatiquement sur le VPS via GitHub Actions. Pour
-l'installation initiale (une seule fois), voir
+GitHub compile le serveur depuis la branche `dev` ; le VPS va le chercher, et
+la mise en ligne se fait à la main avec `deploy-live voyage`. Voir
 [deploy/README.md](deploy/README.md).
 
 ## Installer l'appli sur vos téléphones

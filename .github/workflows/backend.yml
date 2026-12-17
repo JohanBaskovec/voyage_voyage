@@ -1,7 +1,11 @@
 name: Backend
 
+# Tests des autres branches et des pull requests. La branche dev a les siens,
+# avec la compilation pour le VPS (dev.yml) ; main n'est qu'une copie de dev.
+# Plus aucun déploiement d'ici : c'est le VPS qui va chercher le programme.
 on:
   push:
+    branches-ignore: [dev, main]
     paths: ["backend/**", "e2e/**", ".github/workflows/backend.yml"]
   pull_request:
     paths: ["backend/**", "e2e/**", ".github/workflows/backend.yml"]
@@ -26,8 +30,7 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
-      # Tests du site dans un vrai navigateur, contre un serveur de test :
-      # un échec bloque le déploiement, comme les tests ci-dessus.
+      # Tests du site dans un vrai navigateur, contre un serveur de test.
       - run: cargo build
       - uses: actions/setup-node@v4
         with:
@@ -52,46 +55,3 @@ jobs:
         with:
           name: voyage-linux-x86_64
           path: backend/target/x86_64-unknown-linux-musl/release/voyage
-
-  # Déploiement sur le VPS à chaque modification du serveur sur la branche
-  # principale (ou à la demande depuis l'onglet Actions). Voir deploy/README.md.
-  deploy:
-    needs: test-and-build
-    if: >-
-      github.event_name != 'pull_request' &&
-      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    runs-on: ubuntu-latest
-    concurrency: deploy
-    steps:
-      - name: Secrets présents ?
-        id: check
-        env:
-          VPS_HOST: ${{ secrets.VPS_HOST }}
-        run: |
-          if [ -z "$VPS_HOST" ]; then
-            echo "::notice::Déploiement ignoré : les secrets VPS_* ne sont pas configurés."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          fi
-      - uses: actions/download-artifact@v4
-        if: steps.check.outputs.skip != 'true'
-        with:
-          name: voyage-linux-x86_64
-      - name: Envoi et redémarrage
-        if: steps.check.outputs.skip != 'true'
-        env:
-          VPS_HOST: ${{ secrets.VPS_HOST }}
-          VPS_SSH_PORT: ${{ secrets.VPS_SSH_PORT }}
-          VPS_HOST_KEY: ${{ secrets.VPS_HOST_KEY }}
-          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
-        run: |
-          port="${VPS_SSH_PORT:-22}"
-          install -d -m 700 ~/.ssh
-          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-          if [ "$port" = 22 ]; then host="$VPS_HOST"; else host="[$VPS_HOST]:$port"; fi
-          # Empreinte du serveur connue à l'avance : pas de risque d'usurpation.
-          echo "$host $VPS_HOST_KEY" > ~/.ssh/known_hosts
-          # La clé ne peut lancer que voyage-deploy, qui lit le binaire sur l'entrée standard.
-          ssh -i ~/.ssh/deploy_key -p "$port" \
-            -T -o BatchMode=yes -o StrictHostKeyChecking=yes \
-            "voyage-deploy@$VPS_HOST" < voyage
