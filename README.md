@@ -187,3 +187,7 @@ installée à côté de la vraie et accepte un serveur en HTTP simple.
 ## Prochaines étapes
 
 5. Finitions : statistiques, carte des départements, notifications.
+   - Carte des départements en deux couleurs : « traversé » et « on y a
+     dormi » (le département où l'on est à 3 h du matin). Calculée depuis
+     les points GPS, avec le même délai de publication que le trajet ;
+     les points des zones privées ne comptent pas.
