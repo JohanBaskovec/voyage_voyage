@@ -6,6 +6,7 @@ pub mod comments;
 pub mod config;
 pub mod db;
 pub mod departements;
+pub mod elevation;
 pub mod error;
 pub mod markdown;
 pub mod matching;
@@ -44,6 +45,8 @@ pub struct AppState {
     pub track_cache: Arc<TrackCache>,
     /// Tracé qui suit les chemins (Valhalla).
     pub matcher: Arc<matching::Matcher>,
+    /// Dénivelé à pied et à vélo (altitudes du terrain, Valhalla).
+    pub climbs: Arc<elevation::Climbs>,
     /// Sérialise les écritures des vidéos envoyées par morceaux.
     pub upload_lock: Arc<tokio::sync::Mutex<()>>,
 }
@@ -51,8 +54,10 @@ pub struct AppState {
 impl AppState {
     pub fn new(db: SqlitePool, config: Config) -> Self {
         let matcher = Arc::new(matching::Matcher::new(config.valhalla_url.clone()));
+        let climbs = Arc::new(elevation::Climbs::new(config.valhalla_url.clone()));
         AppState {
             matcher,
+            climbs,
             db,
             config: Arc::new(config),
             // 10 échecs par quart d'heure, par IP et par identifiant.

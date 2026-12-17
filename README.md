@@ -47,6 +47,14 @@ deploy/    Le serveur sur le VPS : mise en ligne, comptes, sauvegardes
   dormi (plusieurs nuits au même endroit : une seule tente). Toucher le
   tracé ou une barre du graphique ouvre la **vue du jour**, avec les flèches
   pour passer au jour d'avant ou d'après.
+- **Dénivelé** : les mètres montés à pied et à vélo, par jour et en tout,
+  d'après l'altitude du terrain que Valhalla donne le long du tracé recalé
+  (tuiles d'altitude installées avec sa carte, voir le dépôt `server`). Un
+  échantillon tous les 30 m, lissé (le modèle de terrain voit aussi les
+  arbres et les toits) ; en voiture et en train, il ne dit rien de nos
+  efforts et les tunnels le fausseraient. Chaque morceau est mesuré une fois
+  et gardé dans la base ; sans altitudes, le site n'affiche simplement pas
+  de dénivelé.
 - **Délai de publication** (48 h par défaut, réglable depuis l'appli avec un curseur, de « immédiat » à une semaine), et **zones floues** jamais publiées.
 - Nettoyage du tracé : points imprécis, sauts GPS, simplification, et
   **bruit à l'arrêt** : à l'intérieur, le Wi-Fi place le téléphone jusqu'à

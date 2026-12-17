@@ -114,6 +114,12 @@ async fn serve(pool: sqlx::SqlitePool, config: Config) -> anyhow::Result<()> {
     voyage::matching::spawn(state.matcher.clone(), state.db.clone(), move || {
         cache.clear()
     });
+    // Dénivelé, de même.
+    state.climbs.load(&state.db).await?;
+    let cache = state.track_cache.clone();
+    voyage::elevation::spawn(state.climbs.clone(), state.db.clone(), move || {
+        cache.clear()
+    });
     let app = voyage::router(state);
     let listener = tokio::net::TcpListener::bind(bind)
         .await

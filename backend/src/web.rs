@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use crate::AppState;
 use crate::db::now_ms;
+use crate::elevation;
 use crate::error::{AppError, AppResult};
 use crate::posts::{self, PublicPost};
 use crate::settings;
@@ -146,6 +147,8 @@ struct StatsTexts {
     chart_hint: &'static str,
     records: &'static str,
     longest_day: &'static str,
+    biggest_climb: &'static str,
+    climb: &'static str,
     highest: &'static str,
     north: &'static str,
     south: &'static str,
@@ -228,6 +231,8 @@ fn texts(lang: Lang) -> Texts {
                     chart_hint: "Touchez une barre pour voir le trajet de ce jour-là.",
                     records: "Records",
                     longest_day: "La plus longue journée",
+                    biggest_climb: "La plus grosse montée",
+                    climb: "m de montée, à pied et à vélo",
                     highest: "Le point le plus haut",
                     north: "Le plus au nord",
                     south: "Le plus au sud",
@@ -244,7 +249,7 @@ fn texts(lang: Lang) -> Texts {
                     abroad: "hors de France",
                     of_total: "{n} sur {total}",
                     whole_route: "Revenir au trajet complet",
-                    footnote: "Calculé à partir des positions déjà publiées sur la carte. Les lieux que nous gardons privés ne comptent pas, et l\u{2019}altitude donnée par le GPS est approximative.",
+                    footnote: "Calculé à partir des positions déjà publiées sur la carte. Les lieux que nous gardons privés ne comptent pas, et l\u{2019}altitude donnée par le GPS est approximative. Le dénivelé vient de l\u{2019}altitude du terrain, et ne compte que la marche et le vélo.",
                     source: "Départements\u{a0}: IGN Admin Express",
                     mode_foot: "à pied",
                     mode_bike: "à vélo",
@@ -309,6 +314,8 @@ fn texts(lang: Lang) -> Texts {
                     chart_hint: "Tap a bar to see that day\u{2019}s route.",
                     records: "Records",
                     longest_day: "The longest day",
+                    biggest_climb: "The biggest climb",
+                    climb: "m climbed on foot and by bike",
                     highest: "The highest point",
                     north: "Furthest north",
                     south: "Furthest south",
@@ -325,7 +332,7 @@ fn texts(lang: Lang) -> Texts {
                     abroad: "outside France",
                     of_total: "{n} of {total}",
                     whole_route: "Back to the whole route",
-                    footnote: "Based on the positions already published on the map. The places we keep private are not counted, and the altitude given by GPS is approximate.",
+                    footnote: "Based on the positions already published on the map. The places we keep private are not counted, and the altitude given by GPS is approximate. The climb comes from the terrain\u{2019}s altitude, and only counts walking and cycling.",
                     source: "Départements: IGN Admin Express",
                     mode_foot: "on foot",
                     mode_bike: "by bike",
@@ -598,7 +605,7 @@ async fn compute_public(state: &AppState) -> anyhow::Result<Public> {
         photos,
         videos,
     };
-    let (track, stats) = {
+    let (track, mut stats) = {
         let paths = state.matcher.paths.read().unwrap();
         (
             track::build(&points, &zones, tz, &paths),
@@ -607,6 +614,16 @@ async fn compute_public(state: &AppState) -> anyhow::Result<Public> {
     };
     // Les morceaux pas encore recalés le seront en arrière-plan.
     state.matcher.request(track.pending.clone());
+    // Le dénivelé, une fois le tracé recalé (sinon les morceaux changent
+    // encore) ; les morceaux pas encore mesurés le seront en arrière-plan.
+    let (climbs, wanted) = {
+        let known = state.climbs.known.read().unwrap();
+        elevation::per_day(&track, &known)
+    };
+    if track.pending.is_empty() {
+        state.climbs.request(wanted);
+    }
+    stats::add_climbs(&mut stats, &climbs);
     let mut track = track::to_geojson(&track);
     // Le compteur de jours part de la date de départ, si elle est choisie.
     track["stats"]["days"] = stats.days.into();

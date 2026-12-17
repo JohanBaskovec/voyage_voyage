@@ -36,6 +36,8 @@ pub struct Stats {
     /// Jours de voyage, du départ au dernier jour publié.
     pub days: i64,
     pub distance_km: f64,
+    /// Mètres montés à pied et à vélo (0 sans les altitudes du terrain).
+    pub climb_m: f64,
     pub posts: i64,
     pub photos: i64,
     pub videos: i64,
@@ -82,11 +84,20 @@ pub struct DepartementVisit {
 pub struct DailyKm {
     pub date: NaiveDate,
     pub km: f64,
+    /// Mètres montés à pied et à vélo ce jour-là.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub climb_m: f64,
+}
+
+fn is_zero(x: &f64) -> bool {
+    *x == 0.0
 }
 
 #[derive(Debug, Serialize, PartialEq, Default)]
 pub struct Records {
     pub longest_day: Option<DailyKm>,
+    /// Le jour où l'on a le plus monté, à pied et à vélo.
+    pub biggest_climb: Option<DailyKm>,
     pub highest: Option<Place>,
     pub north: Option<Place>,
     pub south: Option<Place>,
@@ -170,6 +181,7 @@ pub fn compute(points: &[RawPoint], zones: &[Zone], tz: Tz, extra: Extra, paths:
             daily.push(DailyKm {
                 date: d,
                 km: round1(m / 1000.0),
+                climb_m: 0.0,
             });
         }
     }
@@ -269,6 +281,7 @@ pub fn compute(points: &[RawPoint], zones: &[Zone], tz: Tz, extra: Extra, paths:
             .map(|d| DailyKm {
                 date: d.date,
                 km: d.km,
+                climb_m: 0.0,
             }),
         north: extreme(&|p| p.lat),
         south: extreme(&|p| -p.lat),
@@ -383,6 +396,7 @@ pub fn compute(points: &[RawPoint], zones: &[Zone], tz: Tz, extra: Extra, paths:
         last_date,
         days,
         distance_km: round1(paths.length_m(&cleaned) / 1000.0),
+        climb_m: 0.0,
         posts: extra.posts,
         photos: extra.photos,
         videos: extra.videos,
@@ -398,6 +412,29 @@ fn local_date(t: i64, tz: Tz) -> NaiveDate {
         .single()
         .map(|dt| dt.date_naive())
         .unwrap_or_default()
+}
+
+/// Ajoute le dénivelé de chaque jour (mètres montés, voir `elevation`),
+/// arrondi à 10 m.
+pub fn add_climbs(stats: &mut Stats, per_day: &BTreeMap<NaiveDate, f64>) {
+    let round10 = |m: f64| (m / 10.0).round() * 10.0;
+    for d in &mut stats.daily {
+        d.climb_m = per_day.get(&d.date).copied().map_or(0.0, round10);
+    }
+    stats.climb_m = round10(per_day.values().sum());
+    stats.records.biggest_climb = stats
+        .daily
+        .iter()
+        .filter(|d| d.climb_m > 0.0)
+        .max_by(|a, b| a.climb_m.total_cmp(&b.climb_m))
+        .map(|d| DailyKm {
+            date: d.date,
+            km: d.km,
+            climb_m: d.climb_m,
+        });
+    if let Some(l) = &mut stats.records.longest_day {
+        l.climb_m = per_day.get(&l.date).copied().map_or(0.0, round10);
+    }
 }
 
 fn round5(x: f64) -> f64 {
@@ -615,5 +652,23 @@ mod tests {
         assert!(s.daily.is_empty());
         assert_eq!(s.departements.crossed, 0);
         assert_eq!(s.records, Records::default());
+    }
+
+    #[test]
+    fn climbs_per_day_total_and_record() {
+        let mut s = compute(&trip(), &[], Paris, Extra::default(), &Paths::default());
+        assert_eq!(s.climb_m, 0.0);
+        let day = |d| NaiveDate::from_ymd_opt(2027, 1, d).unwrap();
+        let climbs = BTreeMap::from([(day(5), 123.4), (day(6), 456.0)]);
+        add_climbs(&mut s, &climbs);
+        assert_eq!(s.climb_m, 580.0);
+        let per_day: Vec<f64> = s.daily.iter().map(|d| d.climb_m).collect();
+        assert_eq!(per_day, [120.0, 460.0, 0.0, 0.0]);
+        let best = s.records.biggest_climb.as_ref().unwrap();
+        assert_eq!((best.date, best.climb_m), (day(6), 460.0));
+        // Les jours sans montée n'en parlent pas.
+        let json = serde_json::to_value(&s).unwrap();
+        assert!(json["daily"][2].get("climb_m").is_none());
+        assert_eq!(json["daily"][1]["climb_m"], 460.0);
     }
 }

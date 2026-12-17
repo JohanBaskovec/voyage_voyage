@@ -138,7 +138,7 @@
       map.on('click', id, function (e) {
         if (!e.features.length || depsShown) return;
         var date = e.features[0].properties.date;
-        showDay(date, dayKm(date));
+        showDay(date);
       });
       map.on('mouseenter', id, function () { map.getCanvas().style.cursor = 'pointer'; });
       map.on('mouseleave', id, function () { map.getCanvas().style.cursor = ''; });
@@ -836,12 +836,13 @@
     [
       [num0.format(s.days), S.days],
       [num0.format(s.distance_km), S.km],
+      s.climb_m ? [num0.format(s.climb_m), S.climb] : null,
       [fill(S.of_total, { n: d.crossed, total: d.total }), S.departements_crossed],
       [String(d.slept), S.departements_slept],
       [num0.format(s.posts), S.posts],
       [num0.format(s.photos), S.photos],
       [num0.format(s.videos), S.videos]
-    ].forEach(function (pair) {
+    ].filter(Boolean).forEach(function (pair) {
       var div = el('div');
       div.appendChild(el('dt', '', pair[1]));
       div.appendChild(el('dd', '', pair[0]));
@@ -909,7 +910,7 @@
       r.setAttribute('height', h.toFixed(3));
       r.setAttribute('tabindex', '0');
       r.setAttribute('role', 'button');
-      var label = capitalize(fullDay.format(parseDate(d.date))) + ' · ' + num0.format(d.km) + ' km';
+      var label = dayText(d);
       r.setAttribute('aria-label', label);
       r.dataset.date = d.date;
       var title = document.createElementNS(SVG, 'title');
@@ -917,9 +918,9 @@
       r.appendChild(title);
       r.addEventListener('mouseenter', function () { caption.textContent = label; });
       r.addEventListener('focus', function () { caption.textContent = label; });
-      r.addEventListener('click', function () { showDay(d.date, d.km); });
+      r.addEventListener('click', function () { showDay(d.date); });
       r.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showDay(d.date, d.km); }
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showDay(d.date); }
       });
       svg.appendChild(r);
     });
@@ -933,9 +934,19 @@
 
   // Un jour du trajet mis en avant ----------------------------------------
 
-  function dayKm(date) {
-    var d = stats && stats.daily.find(function (x) { return x.date === date; });
-    return d ? d.km : 0;
+  /** « Mardi 15 décembre · 85 km · ↗ 320 m » (le dénivelé à pied et à vélo). */
+  function dayText(d) {
+    var parts = [capitalize(fullDay.format(parseDate(d.date))), num0.format(d.km || 0) + ' km'];
+    if (d.climb_m) parts.push(climbText(d.climb_m));
+    return parts.join(' · ');
+  }
+
+  function climbText(m) {
+    return '\u2197\u00a0' + num0.format(m) + '\u00a0m';
+  }
+
+  function dayStats(date) {
+    return (stats && stats.daily.find(function (x) { return x.date === date; })) || { date: date, km: 0 };
   }
 
   /** Le jour d'avant ou d'après (seulement ceux où le tracé existe). */
@@ -943,19 +954,18 @@
     if (!stats || !shownDay) return;
     var dates = stats.daily.map(function (d) { return d.date; }).filter(hasTrack);
     var i = dates.indexOf(shownDay) + dir;
-    if (i >= 0 && i < dates.length) showDay(dates[i], dayKm(dates[i]));
+    if (i >= 0 && i < dates.length) showDay(dates[i]);
   }
 
   function hasTrack(date) {
     return trackDays.some(function (f) { return f.properties.date === date; });
   }
 
-  function showDay(date, km) {
+  function showDay(date) {
     if (depsShown) setView(false);
     shownDay = date;
     markBar(date);
-    document.getElementById('day-chip-text').textContent =
-      capitalize(fullDay.format(parseDate(date))) + ' · ' + num0.format(km) + ' km';
+    document.getElementById('day-chip-text').textContent = dayText(dayStats(date));
     document.getElementById('day-chip').hidden = false;
     var dates = stats ? stats.daily.map(function (d) { return d.date; }).filter(hasTrack) : [];
     dayPrev.disabled = dates.indexOf(date) <= 0;
@@ -1071,7 +1081,12 @@
     if (r.longest_day) {
       var ld = r.longest_day;
       item(S.longest_day, num0.format(ld.km) + ' km · ' + shortDay.format(parseDate(ld.date)),
-        function () { showDay(ld.date, ld.km); });
+        function () { showDay(ld.date); });
+    }
+    if (r.biggest_climb) {
+      var bc = r.biggest_climb;
+      item(S.biggest_climb, climbText(bc.climb_m) + ' · ' + shortDay.format(parseDate(bc.date)),
+        function () { showDay(bc.date); });
     }
     if (r.longest_stay) {
       var st = r.longest_stay;

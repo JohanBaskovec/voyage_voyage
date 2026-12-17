@@ -1,7 +1,7 @@
-//! Tracé qui suit les chemins, contre un vrai Valhalla.
+//! Tracé qui suit les chemins, et dénivelé, contre un vrai Valhalla.
 //!
 //! Lancé seulement si `VOYAGE_TEST_VALHALLA` donne son adresse, avec les
-//! tuiles du Liechtenstein (voir .github/workflows/backend.yml) :
+//! tuiles du Liechtenstein et leur altitude (voir tests/valhalla.sh) :
 //!   VOYAGE_TEST_VALHALLA=http://127.0.0.1:8002 cargo test --test matching
 
 use axum::Router;
@@ -38,6 +38,7 @@ async fn setup(url: &str) -> (AppState, Router, String) {
     config.valhalla_url = Some(url.to_owned());
     let state = AppState::new(pool, config);
     state.matcher.load(&state.db).await.unwrap();
+    state.climbs.load(&state.db).await.unwrap();
     let app = router(state.clone());
     let (_, body) = send(
         &app,
@@ -111,9 +112,14 @@ fn distance_to_line(p: (f64, f64), line: &[(f64, f64)]) -> f64 {
 
 /// Le vrai chemin à pied de Vaduz à Schaan, d'après Valhalla lui-même.
 async fn ground_truth(url: &str) -> Vec<(f64, f64)> {
+    route(url, (47.1650, 9.5096), "pedestrian").await
+}
+
+/// Un chemin depuis Vaduz, d'après Valhalla.
+async fn route(url: &str, to: (f64, f64), costing: &str) -> Vec<(f64, f64)> {
     let body = json!({
-        "locations": [{"lat": 47.1410, "lon": 9.5209}, {"lat": 47.1650, "lon": 9.5096}],
-        "costing": "pedestrian",
+        "locations": [{"lat": 47.1410, "lon": 9.5209}, {"lat": to.0, "lon": to.1}],
+        "costing": costing,
     });
     let resp: Value = reqwest::Client::new()
         .post(format!("{url}/route"))
@@ -130,6 +136,10 @@ async fn ground_truth(url: &str) -> Vec<(f64, f64)> {
 /// Une position tous les 100 m le long du chemin, à 1,4 m/s, avec un bruit
 /// GPS de ±15 m (reproductible).
 fn sample(route: &[(f64, f64)]) -> Vec<(f64, f64, f64)> {
+    sample_at(route, 1.4)
+}
+
+fn sample_at(route: &[(f64, f64)], speed: f64) -> Vec<(f64, f64, f64)> {
     let mut seed = 7u64;
     let mut noise = || {
         seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
@@ -143,7 +153,7 @@ fn sample(route: &[(f64, f64)]) -> Vec<(f64, f64, f64)> {
             let f = (next - along) / d;
             let lat = w[0].0 + (w[1].0 - w[0].0) * f + noise() / 111_195.0;
             let lon = w[0].1 + (w[1].1 - w[0].1) * f + noise() / 75_800.0;
-            out.push((lat, lon, next / 1.4));
+            out.push((lat, lon, next / speed));
             next += 100.0;
         }
         along += d;
@@ -276,6 +286,125 @@ async fn the_track_follows_the_streets() {
             .unwrap(),
         0
     );
+}
+
+async fn post_points(app: &Router, token: &str, points: Vec<Value>) {
+    let (status, _) = send(
+        app,
+        Request::post("/api/v1/points")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::from(json!({ "points": points }).to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+async fn public_stats(app: &Router) -> Value {
+    let (status, body) = send(
+        app,
+        Request::get("/api/public/stats")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    body
+}
+
+#[tokio::test]
+async fn the_climb_by_bike_comes_from_the_terrain() {
+    let Some(url) = valhalla() else {
+        eprintln!("VOYAGE_TEST_VALHALLA absent : test sauté");
+        return;
+    };
+    // À vélo de Vaduz (≈ 455 m) à Triesenberg (≈ 890 m), ≈ 10 km.
+    let route = route(&url, (47.1180, 9.5440), "bicycle").await;
+    let (state, app, token) = setup(&url).await;
+    let start = now_ms() - 72 * 3_600_000;
+    let points: Vec<Value> = sample_at(&route, 4.0)
+        .iter()
+        .enumerate()
+        .map(|(i, &(lat, lon, t))| {
+            json!({"client_id": format!("b{i}"), "recorded_at": start + (t * 1000.0) as i64,
+                   "lat": lat, "lon": lon, "accuracy": 12.0, "speed": 4.0, "activity": "cycling"})
+        })
+        .collect();
+    post_points(&app, &token, points).await;
+
+    // D'abord le recalage, puis l'altitude des morceaux recalés.
+    let client = reqwest::Client::new();
+    assert_eq!(public_stats(&app).await["climb_m"], 0.0);
+    state.matcher.process(&state.db, &client).await.unwrap();
+    state.track_cache.clear();
+    assert_eq!(public_stats(&app).await["climb_m"], 0.0);
+    let measured = state.climbs.process(&state.db, &client).await.unwrap();
+    assert!(measured >= 1, "{measured}");
+    state.track_cache.clear();
+
+    let stats = public_stats(&app).await;
+    let climb = stats["climb_m"].as_f64().unwrap();
+    assert!((380.0..=560.0).contains(&climb), "{climb} m montés");
+    let day = stats["daily"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["climb_m"].as_f64().is_some())
+        .unwrap();
+    assert_eq!(day["climb_m"].as_f64().unwrap(), climb);
+    assert_eq!(stats["records"]["biggest_climb"]["date"], day["date"]);
+
+    // Gardé : après un redémarrage, rien à redemander.
+    let restarted = AppState::new(state.db.clone(), {
+        let mut c = Config::for_tests();
+        c.valhalla_url = Some(url.clone());
+        c
+    });
+    restarted.matcher.load(&restarted.db).await.unwrap();
+    restarted.climbs.load(&restarted.db).await.unwrap();
+    let app2 = router(restarted.clone());
+    assert_eq!(public_stats(&app2).await["climb_m"], climb);
+    assert_eq!(
+        restarted
+            .climbs
+            .process(&restarted.db, &client)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn without_terrain_heights_nothing_is_kept() {
+    let Some(url) = valhalla() else {
+        eprintln!("VOYAGE_TEST_VALHALLA absent : test sauté");
+        return;
+    };
+    // Une balade à Paris : Valhalla de test n'y a ni rues ni altitudes.
+    let (state, app, token) = setup(&url).await;
+    let start = now_ms() - 72 * 3_600_000;
+    let points: Vec<Value> = (0..20)
+        .map(|i| {
+            json!({"client_id": format!("w{i}"), "recorded_at": start + i * 72_000,
+                   "lat": 48.85 + i as f64 * 0.001, "lon": 2.35, "accuracy": 10.0,
+                   "speed": 1.4, "activity": "walking"})
+        })
+        .collect();
+    post_points(&app, &token, points).await;
+    let client = reqwest::Client::new();
+    public_stats(&app).await;
+    state.matcher.process(&state.db, &client).await.unwrap();
+    state.track_cache.clear();
+    public_stats(&app).await;
+    // Valhalla ne sait rien de l'altitude ici : on réessaiera plus tard.
+    assert!(state.climbs.process(&state.db, &client).await.is_err());
+    let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM piece_climbs")
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
+    assert_eq!(public_stats(&app).await["climb_m"], 0.0);
 }
 
 #[tokio::test]
