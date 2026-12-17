@@ -509,6 +509,25 @@ pub struct PublicPost {
 }
 
 /// Le post est-il visible sur le site ?
+/// Nombre de posts publics, et de photos et vidéos qu'ils contiennent.
+pub async fn public_counts(state: &AppState) -> anyhow::Result<(i64, i64, i64)> {
+    let cutoff = public_cutoff(state).await?;
+    let posts: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT COUNT(*) FROM posts p WHERE {VISIBLE}"
+    )))
+    .bind(cutoff)
+    .fetch_one(&state.db)
+    .await?;
+    let (photos, videos): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT COALESCE(SUM(m.kind = 'photo'), 0), COALESCE(SUM(m.kind = 'video'), 0)
+         FROM photos m JOIN posts p ON p.id = m.post_id WHERE {VISIBLE}"
+    )))
+    .bind(cutoff)
+    .fetch_one(&state.db)
+    .await?;
+    Ok((posts, photos, videos))
+}
+
 pub async fn is_public(state: &AppState, id: i64) -> anyhow::Result<bool> {
     Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT EXISTS(SELECT 1 FROM posts p WHERE p.id = ? AND {VISIBLE})"

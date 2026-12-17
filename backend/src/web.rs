@@ -2,6 +2,8 @@
 
 use std::time::{Duration, Instant};
 
+use chrono::{NaiveTime, TimeZone};
+
 use askama::Template;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::header::{ACCEPT_LANGUAGE, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE};
@@ -18,6 +20,7 @@ use crate::db::now_ms;
 use crate::error::{AppError, AppResult};
 use crate::posts::{self, PublicPost};
 use crate::settings;
+use crate::stats;
 use crate::track::{self, RawPoint, Zone};
 
 pub fn router() -> Router<AppState> {
@@ -28,6 +31,7 @@ pub fn router() -> Router<AppState> {
         .route("/{lang}/p/{id}", get(post_page))
         .merge(crate::pages::router())
         .route("/api/public/track", get(public_track))
+        .route("/api/public/stats", get(public_stats))
         .route("/static/{*path}", get(static_file))
         .route("/healthz", get(|| async { "ok" }))
 }
@@ -118,6 +122,48 @@ struct JsTexts {
     account: &'static str,
     traveller: &'static str,
     errors: crate::pages::JsErrors,
+    stats: StatsTexts,
+}
+
+/// Textes des statistiques et de la carte des départements.
+#[derive(Serialize)]
+struct StatsTexts {
+    view_label: &'static str,
+    view_route: &'static str,
+    view_departements: &'static str,
+    open: &'static str,
+    title: &'static str,
+    crossed: &'static str,
+    slept: &'static str,
+    days: &'static str,
+    km: &'static str,
+    departements_crossed: &'static str,
+    departements_slept: &'static str,
+    posts: &'static str,
+    photos: &'static str,
+    videos: &'static str,
+    chart_title: &'static str,
+    chart_hint: &'static str,
+    records: &'static str,
+    longest_day: &'static str,
+    highest: &'static str,
+    north: &'static str,
+    south: &'static str,
+    east: &'static str,
+    west: &'static str,
+    longest_stay: &'static str,
+    our_departements: &'static str,
+    night_one: &'static str,
+    night_other: &'static str,
+    day_one: &'static str,
+    day_other: &'static str,
+    first_visit: &'static str,
+    slept_nights: &'static str,
+    abroad: &'static str,
+    of_total: &'static str,
+    whole_route: &'static str,
+    footnote: &'static str,
+    source: &'static str,
 }
 
 fn texts(lang: Lang) -> Texts {
@@ -154,6 +200,44 @@ fn texts(lang: Lang) -> Texts {
                 account: "Mon compte",
                 traveller: "en route",
                 errors: crate::pages::errors(lang),
+                stats: StatsTexts {
+                    view_label: "Affichage de la carte",
+                    view_route: "Trajet",
+                    view_departements: "Départements",
+                    open: "Statistiques",
+                    title: "Le voyage en chiffres",
+                    crossed: "traversé",
+                    slept: "nous y avons dormi",
+                    days: "jours de route",
+                    km: "km parcourus",
+                    departements_crossed: "départements traversés",
+                    departements_slept: "départements où nous avons dormi",
+                    posts: "posts",
+                    photos: "photos",
+                    videos: "vidéos",
+                    chart_title: "Kilomètres par jour",
+                    chart_hint: "Touchez une barre pour voir le trajet de ce jour-là.",
+                    records: "Records",
+                    longest_day: "La plus longue journée",
+                    highest: "Le point le plus haut",
+                    north: "Le plus au nord",
+                    south: "Le plus au sud",
+                    east: "Le plus à l\u{2019}est",
+                    west: "Le plus à l\u{2019}ouest",
+                    longest_stay: "Le plus long séjour",
+                    our_departements: "Nos départements",
+                    night_one: "{n} nuit",
+                    night_other: "{n} nuits",
+                    day_one: "{n} jour",
+                    day_other: "{n} jours",
+                    first_visit: "Premier passage le {date}",
+                    slept_nights: "Nous y avons dormi {nights}",
+                    abroad: "hors de France",
+                    of_total: "{n} sur {total}",
+                    whole_route: "Revenir au trajet complet",
+                    footnote: "Calculé à partir des positions déjà publiées sur la carte. Les lieux que nous gardons privés ne comptent pas, et l\u{2019}altitude donnée par le GPS est approximative.",
+                    source: "Départements\u{a0}: IGN Admin Express",
+                },
             },
         },
         Lang::En => Texts {
@@ -188,6 +272,44 @@ fn texts(lang: Lang) -> Texts {
                 account: "My account",
                 traveller: "on the road",
                 errors: crate::pages::errors(lang),
+                stats: StatsTexts {
+                    view_label: "Map view",
+                    view_route: "Route",
+                    view_departements: "Départements",
+                    open: "Statistics",
+                    title: "The trip in numbers",
+                    crossed: "passed through",
+                    slept: "we slept there",
+                    days: "days on the road",
+                    km: "km travelled",
+                    departements_crossed: "départements passed through",
+                    departements_slept: "départements we slept in",
+                    posts: "posts",
+                    photos: "photos",
+                    videos: "videos",
+                    chart_title: "Kilometres per day",
+                    chart_hint: "Tap a bar to see that day\u{2019}s route.",
+                    records: "Records",
+                    longest_day: "The longest day",
+                    highest: "The highest point",
+                    north: "Furthest north",
+                    south: "Furthest south",
+                    east: "Furthest east",
+                    west: "Furthest west",
+                    longest_stay: "The longest stay",
+                    our_departements: "Our départements",
+                    night_one: "{n} night",
+                    night_other: "{n} nights",
+                    day_one: "{n} day",
+                    day_other: "{n} days",
+                    first_visit: "First visit on {date}",
+                    slept_nights: "We slept here {nights}",
+                    abroad: "outside France",
+                    of_total: "{n} of {total}",
+                    whole_route: "Back to the whole route",
+                    footnote: "Based on the positions already published on the map. The places we keep private are not counted, and the altitude given by GPS is approximate.",
+                    source: "Départements: IGN Admin Express",
+                },
             },
         },
     }
@@ -220,6 +342,7 @@ struct MapPage {
     js_url: String,
     maplibre_css_url: String,
     maplibre_js_url: String,
+    departements_url: String,
 }
 
 /// Politique de sécurité du contenu : seuls nos scripts s'exécutent ;
@@ -315,6 +438,7 @@ async fn render_map(state: &AppState, lang: Lang, post: Option<PublicPost>) -> A
         js_url: asset_url("map.js"),
         maplibre_css_url: asset_url("vendor/maplibre-gl.css"),
         maplibre_js_url: asset_url("vendor/maplibre-gl.js"),
+        departements_url: asset_url("departements.geojson"),
     };
     let html = page.render().map_err(anyhow::Error::from)?;
     Ok((
@@ -336,8 +460,15 @@ async fn render_map(state: &AppState, lang: Lang, post: Option<PublicPost>) -> A
 /// Durée pendant laquelle le tracé calculé est gardé en mémoire.
 const TRACK_CACHE_TTL: Duration = Duration::from_secs(60);
 
+/// Tracé et statistiques publics, calculés ensemble (mêmes positions).
+#[derive(Clone)]
+struct Public {
+    track: Value,
+    stats: Value,
+}
+
 #[derive(Default)]
-pub struct TrackCache(std::sync::Mutex<Option<(Instant, Value)>>);
+pub struct TrackCache(std::sync::Mutex<Option<(Instant, Public)>>);
 
 impl TrackCache {
     pub fn clear(&self) {
@@ -345,7 +476,7 @@ impl TrackCache {
     }
 }
 
-async fn public_track(State(state): State<AppState>) -> AppResult<Response> {
+async fn public_data(state: &AppState) -> anyhow::Result<Public> {
     let cached = state
         .track_cache
         .0
@@ -354,41 +485,63 @@ async fn public_track(State(state): State<AppState>) -> AppResult<Response> {
         .as_ref()
         .filter(|(at, _)| at.elapsed() < TRACK_CACHE_TTL)
         .map(|(_, v)| v.clone());
+    if let Some(v) = cached {
+        return Ok(v);
+    }
+    let v = compute_public(state).await?;
+    *state.track_cache.0.lock().unwrap() = Some((Instant::now(), v.clone()));
+    Ok(v)
+}
 
-    let geojson = match cached {
-        Some(v) => v,
-        None => {
-            let v = compute_public_track(&state).await?;
-            *state.track_cache.0.lock().unwrap() = Some((Instant::now(), v.clone()));
-            v
-        }
-    };
-    Ok((
+fn cached_json(v: Value) -> Response {
+    (
         [(
             CACHE_CONTROL,
             HeaderValue::from_static("public, max-age=300"),
         )],
-        Json(geojson),
+        Json(v),
     )
-        .into_response())
+        .into_response()
 }
 
-pub async fn compute_public_track(state: &AppState) -> anyhow::Result<Value> {
+async fn public_track(State(state): State<AppState>) -> AppResult<Response> {
+    Ok(cached_json(public_data(&state).await?.track))
+}
+
+async fn public_stats(State(state): State<AppState>) -> AppResult<Response> {
+    Ok(cached_json(public_data(&state).await?.stats))
+}
+
+/// recorded_at, lat, lon, accuracy, altitude
+type PointRow = (i64, f64, f64, Option<f64>, Option<f64>);
+
+async fn compute_public(state: &AppState) -> anyhow::Result<Public> {
     let cutoff = now_ms() - settings::public_delay_hours(state).await? * 3_600_000;
-    let rows: Vec<(i64, f64, f64, Option<f64>)> = sqlx::query_as(
-        "SELECT recorded_at, lat, lon, accuracy FROM points
-         WHERE recorded_at <= ? ORDER BY recorded_at",
+    let trip_start = settings::trip_start(&state.db).await?;
+    let tz = state.config.timezone;
+    // Les positions d'avant le départ (essais) ne comptent pas.
+    let from = trip_start
+        .and_then(|d| {
+            tz.from_local_datetime(&d.and_time(NaiveTime::MIN))
+                .earliest()
+        })
+        .map_or(i64::MIN, |dt| dt.timestamp_millis());
+    let rows: Vec<PointRow> = sqlx::query_as(
+        "SELECT recorded_at, lat, lon, accuracy, altitude FROM points
+         WHERE recorded_at <= ? AND recorded_at >= ? ORDER BY recorded_at",
     )
     .bind(cutoff)
+    .bind(from)
     .fetch_all(&state.db)
     .await?;
     let points: Vec<RawPoint> = rows
         .into_iter()
-        .map(|(recorded_at, lat, lon, accuracy)| RawPoint {
+        .map(|(recorded_at, lat, lon, accuracy, altitude)| RawPoint {
             recorded_at,
             lat,
             lon,
             accuracy,
+            altitude,
         })
         .collect();
 
@@ -401,8 +554,23 @@ pub async fn compute_public_track(state: &AppState) -> anyhow::Result<Value> {
         .map(|(lat, lon, radius_m)| Zone { lat, lon, radius_m })
         .collect();
 
-    let track = track::build(&points, &zones, state.config.timezone);
-    Ok(track::to_geojson(&track))
+    let (posts, photos, videos) = posts::public_counts(state).await?;
+    let extra = stats::Extra {
+        trip_start,
+        posts,
+        photos,
+        videos,
+    };
+    let track = track::build(&points, &zones, tz);
+    let stats = stats::compute(&points, &zones, tz, extra);
+    let mut track = track::to_geojson(&track);
+    // Le compteur de jours part de la date de départ, si elle est choisie.
+    track["stats"]["days"] = stats.days.into();
+    track["stats"]["first_date"] = serde_json::to_value(stats.first_date)?;
+    Ok(Public {
+        track,
+        stats: serde_json::to_value(&stats)?,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -410,7 +578,7 @@ pub async fn compute_public_track(state: &AppState) -> anyhow::Result<Value> {
 
 #[derive(Embed)]
 #[folder = "static/"]
-struct Assets;
+pub(crate) struct Assets;
 
 /// URL d'un fichier statique avec une empreinte de version, pour que les
 /// navigateurs puissent le garder en cache indéfiniment.

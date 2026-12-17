@@ -45,12 +45,22 @@ function seed() {
 }
 
 /**
- * Les tuiles du fond de carte viennent d'OpenFreeMap : on les bloque pour
- * que les tests ne dépendent pas d'Internet. Le tracé, les posts et les
- * panneaux fonctionnent sans elles.
+ * Le fond de carte vient d'OpenFreeMap : on le remplace par un style vide
+ * pour que les tests ne dépendent pas d'Internet. La carte se charge quand
+ * même, avec le tracé, les départements et les marqueurs.
  */
+const EMPTY_STYLE = {
+  version: 8,
+  sources: {},
+  layers: [{ id: 'fond', type: 'background', paint: { 'background-color': '#f4efe6' } }],
+};
 async function offlineMap(pageOrContext) {
-  await pageOrContext.route(/tiles\.openfreemap\.org/, (route) => route.abort());
+  await pageOrContext.route(/tiles\.openfreemap\.org/, (route) => {
+    if (route.request().url().includes('/styles/')) {
+      return route.fulfill({ json: EMPTY_STYLE });
+    }
+    return route.abort();
+  });
 }
 
 /** Erreurs JavaScript non rattrapées pendant un test. */

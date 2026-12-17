@@ -200,11 +200,13 @@ class MainActivity : ComponentActivity() {
                             else -> {
                                 val home by vm.home.collectAsStateWithLifecycle()
                                 val publication by vm.publication.collectAsStateWithLifecycle()
+                                val stats by vm.stats.collectAsStateWithLifecycle()
                                 val inbox by socialVm.inbox.collectAsStateWithLifecycle()
                                 // Recharge le délai et les nouveautés à chaque retour : l'autre
                                 // auteur a pu changer le délai, des proches ont pu écrire.
                                 LifecycleResumeEffect(Unit) {
                                     vm.loadPublication()
+                                    vm.loadStats()
                                     socialVm.loadInbox()
                                     onPauseOrDispose { }
                                 }
@@ -212,12 +214,15 @@ class MainActivity : ComponentActivity() {
                                     state = home,
                                     permissions = permissions,
                                     publication = publication,
+                                    stats = stats,
                                     inbox = inbox,
                                     actions = HomeActions(
                                         onTrackingChange = vm::setTracking,
                                         onModeChange = vm::setMode,
                                         onSyncNow = vm::syncNow,
                                         onPublicDelayChange = vm::setPublicDelay,
+                                        onTripStartChange = vm::setTripStart,
+                                        onOpenDepartements = { openUrl(s.serverUrl.trimEnd('/') + "/fr/#departements") },
                                         onRequestLocation = ::requestLocation,
                                         onRequestBackgroundLocation = ::requestBackgroundLocation,
                                         onRequestNotifications = ::requestNotifications,

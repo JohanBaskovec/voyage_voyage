@@ -342,3 +342,72 @@ async fn public_delay_can_be_changed_by_authors() {
     let html = String::from_utf8_lossy(&html);
     assert!(!html.contains("heures de décalage"));
 }
+
+#[tokio::test]
+async fn public_stats_and_trip_start() {
+    let (_, app) = setup().await;
+    let token = login(&app).await;
+    let set = |body: Value| post("/api/v1/settings", Some(&token), body);
+    send(&app, set(json!({"public_delay_hours": 0}))).await;
+
+    // Il y a trois jours, des essais à Paris ; puis, avant-hier et hier,
+    // Pau → Bayonne. Un point par heure suffit ici.
+    let day = 24 * H;
+    let base = now_ms() - 3 * day;
+    let mut pts = vec![point("essai", base, 48.8566, 2.3522)];
+    for k in 0..=10 {
+        let f = k as f64 / 10.0;
+        let (lat, lon) = (
+            43.2951 + (43.4929 - 43.2951) * f,
+            -0.3708 + (-1.4748 + 0.3708) * f,
+        );
+        pts.push(point(&format!("p{k}"), base + day + k * H, lat, lon));
+    }
+    pts.push(point("fin", base + 2 * day, 43.4929, -1.4748));
+    send(
+        &app,
+        post("/api/v1/points", Some(&token), json!({ "points": pts })),
+    )
+    .await;
+
+    let (status, s) = send(&app, get("/api/public/stats", None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(s["departements"]["total"], 96);
+    let codes: Vec<&str> = s["departements"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(codes, ["64", "75"]);
+    assert!(s["distance_km"].as_f64().unwrap() > 600.0, "{s}");
+    assert_eq!(s["posts"], 0);
+    assert!(s["records"]["north"]["departement"] == "Paris");
+
+    // Date de départ : les essais disparaissent du tracé et des statistiques.
+    let start = chrono::DateTime::from_timestamp_millis(base + day)
+        .unwrap()
+        .with_timezone(&chrono_tz::Europe::Paris)
+        .date_naive()
+        .to_string();
+    let (status, body) = send(&app, set(json!({"trip_start": "demain"}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = send(&app, set(json!({"trip_start": start}))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["trip_start"], start.as_str());
+
+    let (_, s) = send(&app, get("/api/public/stats", None)).await;
+    assert_eq!(s["departements"]["crossed"], 1);
+    assert_eq!(s["departements"]["list"][0]["name"], "Pyrénées-Atlantiques");
+    assert!(s["distance_km"].as_f64().unwrap() < 150.0, "{s}");
+    assert_eq!(s["first_date"], start.as_str());
+    let (_, track) = send(&app, get("/api/public/track", None)).await;
+    assert_eq!(track["stats"]["first_date"], start.as_str());
+    assert_eq!(track["stats"]["days"], s["days"]);
+
+    // Effacer la date remet tout.
+    let (_, body) = send(&app, set(json!({"trip_start": ""}))).await;
+    assert_eq!(body["trip_start"], Value::Null);
+    let (_, s) = send(&app, get("/api/public/stats", None)).await;
+    assert_eq!(s["departements"]["crossed"], 2);
+}

@@ -57,6 +57,25 @@ class ApiClientContractTest {
         val changed = api.setPublicDelay(server, login.token, 0)
         assertEquals(0, changed.publicDelayHours)
         assertEquals(0, api.siteSettings(server, login.token).publicDelayHours)
+
+        // Statistiques publiques : avec un délai nul, le point ci-dessus compte.
+        val stats = api.stats(server)
+        assertEquals(96, stats.departements.total)
+        assertTrue(stats.days >= 1)
+        assertTrue(stats.departements.list.isNotEmpty())
+        assertTrue(stats.departements.list.all { it.status == "crossed" || it.status == "slept" })
+        // Une date de départ dans le futur cache tout ; l'effacer remet tout.
+        val tomorrow = java.time.LocalDate.now().plusDays(2).toString()
+        try {
+            assertEquals(tomorrow, api.setTripStart(server, login.token, tomorrow).tripStart)
+            assertEquals(tomorrow, api.siteSettings(server, login.token).tripStart)
+            val hidden = api.stats(server)
+            assertEquals(null, hidden.firstDate)
+            assertEquals(0, hidden.departements.crossed)
+        } finally {
+            assertEquals(null, api.setTripStart(server, login.token, null).tripStart)
+        }
+        assertEquals(stats.departements.crossed, api.stats(server).departements.crossed)
         api.setPublicDelay(server, login.token, before.publicDelayHours)
         try {
             api.setPublicDelay(server, login.token, before.maxPublicDelayHours + 1)

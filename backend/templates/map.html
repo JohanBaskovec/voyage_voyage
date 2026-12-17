@@ -20,7 +20,7 @@
   <link rel="stylesheet" href="{{ maplibre_css_url }}">
   <link rel="stylesheet" href="{{ css_url }}">
 </head>
-<body{% if let Some(id) = open_post %} data-open-post="{{ id }}"{% endif %} data-lang="{{ lang }}">
+<body{% if let Some(id) = open_post %} data-open-post="{{ id }}"{% endif %} data-lang="{{ lang }}" data-departements="{{ departements_url }}">
   <div id="map" role="region" aria-label="{{ tagline }}"></div>
 
   <header class="card" id="card">
@@ -38,6 +38,22 @@
 
     <div class="legend" id="legend" hidden aria-hidden="true">
       <span id="legend-start"></span><i></i><span id="legend-end"></span>
+    </div>
+    <div class="legend legend-deps" id="legend-deps" hidden>
+      <span><i class="swatch crossed"></i><span id="legend-crossed"></span></span>
+      <span><i class="swatch slept"></i><span id="legend-slept"></span></span>
+    </div>
+    <p class="day-chip" id="day-chip" hidden>
+      <span id="day-chip-text"></span>
+      <button type="button" id="day-chip-close"></button>
+    </p>
+
+    <div class="card-actions" id="card-actions" hidden>
+      <div class="view-switch" role="group" id="view-switch">
+        <button type="button" id="view-route" aria-pressed="true"></button>
+        <button type="button" id="view-deps" aria-pressed="false"></button>
+      </div>
+      <button type="button" class="link-btn" id="open-stats"></button>
     </div>
 
     <p class="message" id="message" hidden></p>
@@ -66,6 +82,25 @@
           </form>
           <p class="comment-login" id="comment-login" hidden></p>
         </section>
+      </div>
+    </div>
+  </article>
+
+  <article class="post-panel stats-panel" id="stats-panel" hidden aria-labelledby="stats-title">
+    <button class="post-close" id="stats-close" type="button"></button>
+    <div class="post-scroll" id="stats-scroll">
+      <div class="post-text">
+        <h2 id="stats-title"></h2>
+        <dl class="big-stats" id="big-stats"></dl>
+        <h3 id="chart-title"></h3>
+        <p class="hint" id="chart-hint"></p>
+        <div class="chart" id="chart"></div>
+        <p class="chart-caption" id="chart-caption" aria-live="polite"></p>
+        <h3 id="records-title"></h3>
+        <ul class="records" id="records"></ul>
+        <h3 id="deps-title"></h3>
+        <div class="deps-list" id="deps-list"></div>
+        <p class="footnote" id="stats-footnote"></p>
       </div>
     </div>
   </article>

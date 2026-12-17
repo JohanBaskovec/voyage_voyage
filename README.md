@@ -92,6 +92,28 @@ deploy/    Le serveur sur le VPS : mise en ligne, comptes, sauvegardes
   le jeton d'un lien d'invitation est dans le `#` de l'URL (jamais envoyé
   dans les journaux du serveur) et seule son empreinte est stockée.
 
+## Étape 5 : statistiques et départements (fait)
+
+- **Le voyage en chiffres** : sur le site (lien *Statistiques* de la carte)
+  et sur l'accueil de l'appli. Jours de route, kilomètres, départements,
+  posts, photos et vidéos, un graphique des kilomètres par jour (sur le site,
+  toucher une barre montre le trajet de ce jour-là) et des records : plus
+  longue journée, plus long séjour, point le plus haut, points extrêmes.
+- **Carte des départements** : bouton *Départements* sur le site. En jaune
+  ceux traversés, en terre cuite ceux où vous avez dormi, c'est-à-dire où
+  vous étiez à 3 h du matin. Une nuit ne compte que si le téléphone a
+  enregistré une position dans les 24 h qui précèdent et que le trajet
+  continue après.
+- Tout est calculé à partir des positions **déjà publiées** (même délai que
+  le trajet) ; les zones floues ne comptent pas (sauf pour les kilomètres,
+  qui ne disent pas où vous êtes). L'altitude du GPS est approximative.
+- **Date de départ** (accueil de l'appli) : les positions d'avant (vos
+  essais) disparaissent de la carte et des statistiques, et le jour 1 est
+  cette date. Elles restent sur le serveur : effacer la date les fait revenir.
+- Contours des départements : IGN Admin Express (Licence ouverte), version
+  simplifiée de [france-geojson](https://github.com/gregoiredavid/france-geojson),
+  dans `backend/static/departements.geojson`.
+
 ## Installer le serveur
 
 GitHub compile le serveur depuis la branche `dev` ; le VPS va le chercher, et
@@ -186,8 +208,4 @@ installée à côté de la vraie et accepte un serveur en HTTP simple.
 
 ## Prochaines étapes
 
-5. Finitions : statistiques, carte des départements, notifications.
-   - Carte des départements en deux couleurs : « traversé » et « on y a
-     dormi » (le département où l'on est à 3 h du matin). Calculée depuis
-     les points GPS, avec le même délai de publication que le trajet ;
-     les points des zones privées ne comptent pas.
+- Notifications dans l'appli (nouveaux messages et commentaires).

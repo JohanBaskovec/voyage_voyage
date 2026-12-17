@@ -17,6 +17,9 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -28,6 +31,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,6 +46,10 @@ import fr.johanbaskovec.voyage.tracking.PermissionState
 import fr.johanbaskovec.voyage.tracking.TrackingMode
 import fr.johanbaskovec.voyage.ui.theme.StatNumber
 import kotlinx.coroutines.delay
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -51,6 +59,8 @@ class HomeActions(
     val onModeChange: (TrackingMode) -> Unit,
     val onSyncNow: () -> Unit,
     val onPublicDelayChange: (Int) -> Unit,
+    val onTripStartChange: (String?) -> Unit,
+    val onOpenDepartements: () -> Unit,
     val onRequestLocation: () -> Unit,
     val onRequestBackgroundLocation: () -> Unit,
     val onRequestNotifications: () -> Unit,
@@ -71,6 +81,7 @@ fun HomeScreen(
     state: HomeState,
     permissions: PermissionState,
     publication: PublicationState,
+    stats: StatsState,
     inbox: InboxState,
     actions: HomeActions,
     modifier: Modifier = Modifier,
@@ -112,6 +123,8 @@ fun HomeScreen(
 
         ProchesCard(inbox, actions)
 
+        StatsCard(stats, actions.onOpenDepartements)
+
         TrackingCard(
             enabled = s.trackingEnabled,
             canTrack = permissions.canTrack,
@@ -123,6 +136,8 @@ fun HomeScreen(
         StatusCard(state, now, actions.onSyncNow)
 
         PublicationCard(publication, actions.onPublicDelayChange)
+
+        TripStartCard(publication, actions.onTripStartChange)
 
         Text(
             "Un seul téléphone doit enregistrer le trajet à la fois, sinon il apparaîtra en double.",
@@ -426,3 +441,64 @@ private fun PermissionRow(title: String, text: String, button: String, onClick: 
     }
     Spacer(Modifier.height(2.dp))
 }
+
+/** Date de départ : les positions d'avant (les essais) ne comptent pas. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TripStartCard(state: PublicationState, onChange: (String?) -> Unit) {
+    var picking by remember { mutableStateOf(false) }
+    val start = state.tripStart
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Date de départ", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                Text(
+                    start?.let { runCatching { LocalDate.parse(it).format(longDate) }.getOrDefault(it) } ?: "Aucune",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            Text(
+                if (start == null) {
+                    "Les positions enregistrées avant cette date (vos essais) ne seront ni sur la carte ni " +
+                        "dans les statistiques, et le compteur de jours partira de là."
+                } else {
+                    "Les positions d'avant cette date ne sont ni sur la carte ni dans les statistiques. " +
+                        "Elles restent sur le serveur : effacer la date les fait réapparaître."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { picking = true }, enabled = !state.saving) {
+                    Text(if (start == null) "Choisir la date" else "Changer")
+                }
+                if (start != null) {
+                    TextButton(onClick = { onChange(null) }, enabled = !state.saving) { Text("Effacer") }
+                }
+            }
+        }
+    }
+    if (picking) {
+        // Le sélecteur travaille en millisecondes UTC (minuit du jour choisi).
+        val initial = (start?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: LocalDate.now())
+            .atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        val pickerState = rememberDatePickerState(initialSelectedDateMillis = initial)
+        DatePickerDialog(
+            onDismissRequest = { picking = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    picking = false
+                    pickerState.selectedDateMillis?.let {
+                        onChange(Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().toString())
+                    }
+                }) { Text("OK") }
+            },
+            dismissButton = { TextButton(onClick = { picking = false }) { Text("Annuler") } },
+        ) {
+            DatePicker(state = pickerState)
+        }
+    }
+}
+
+private val longDate = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.FRENCH)

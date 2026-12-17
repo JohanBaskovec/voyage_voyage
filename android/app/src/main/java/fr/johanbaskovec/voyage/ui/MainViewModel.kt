@@ -10,6 +10,7 @@ import fr.johanbaskovec.voyage.data.AppSettings
 import fr.johanbaskovec.voyage.data.PointEntity
 import fr.johanbaskovec.voyage.net.ApiException
 import fr.johanbaskovec.voyage.net.DeviceDto
+import fr.johanbaskovec.voyage.net.StatsDto
 import fr.johanbaskovec.voyage.sync.SyncScheduler
 import fr.johanbaskovec.voyage.tracking.LocationService
 import fr.johanbaskovec.voyage.tracking.PermissionState
@@ -22,6 +23,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.SerializationException
 import java.io.IOException
 
 data class HomeState(
@@ -45,7 +47,15 @@ data class DevicesState(
 /** Délai de publication sur le site (réglage du serveur, commun aux deux auteurs). */
 data class PublicationState(
     val hours: Int? = null,
+    /** Date de départ (AAAA-MM-JJ), null si aucune. */
+    val tripStart: String? = null,
     val saving: Boolean = false,
+    val error: String? = null,
+)
+
+/** Statistiques du voyage, telles que publiées sur le site. */
+data class StatsState(
+    val stats: StatsDto? = null,
     val error: String? = null,
 )
 
@@ -83,7 +93,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val res = c.api.siteSettings(c.settings.current().serverUrl, token)
-                _publication.value = PublicationState(hours = res.publicDelayHours)
+                _publication.value = PublicationState(hours = res.publicDelayHours, tripStart = res.tripStart)
             } catch (e: IOException) {
                 _publication.update { it.copy(error = "Délai de publication inconnu : ${e.message}") }
             }
@@ -92,14 +102,46 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setPublicDelay(hours: Int) {
         val token = c.tokens.get() ?: return
-        val previous = _publication.value.hours
-        _publication.value = PublicationState(hours = hours, saving = true)
+        val previous = _publication.value
+        _publication.value = previous.copy(hours = hours, saving = true, error = null)
         viewModelScope.launch {
             _publication.value = try {
                 val res = c.api.setPublicDelay(c.settings.current().serverUrl, token, hours)
-                PublicationState(hours = res.publicDelayHours)
+                PublicationState(hours = res.publicDelayHours, tripStart = res.tripStart)
             } catch (e: IOException) {
-                PublicationState(hours = previous, error = "Délai non enregistré : ${e.message}")
+                previous.copy(error = "Délai non enregistré : ${e.message}")
+            }
+            loadStats()
+        }
+    }
+
+    /** [date] : AAAA-MM-JJ, ou null pour compter toutes les positions. */
+    fun setTripStart(date: String?) {
+        val token = c.tokens.get() ?: return
+        val previous = _publication.value
+        _publication.value = previous.copy(tripStart = date, saving = true, error = null)
+        viewModelScope.launch {
+            _publication.value = try {
+                val res = c.api.setTripStart(c.settings.current().serverUrl, token, date)
+                PublicationState(hours = res.publicDelayHours, tripStart = res.tripStart)
+            } catch (e: IOException) {
+                previous.copy(error = "Date de départ non enregistrée : ${e.message}")
+            }
+            loadStats()
+        }
+    }
+
+    private val _stats = MutableStateFlow(StatsState())
+    val stats: StateFlow<StatsState> = _stats.asStateFlow()
+
+    fun loadStats() {
+        viewModelScope.launch {
+            _stats.value = try {
+                StatsState(stats = c.api.stats(c.settings.current().serverUrl))
+            } catch (e: IOException) {
+                _stats.value.copy(error = "Statistiques indisponibles : ${e.message}")
+            } catch (e: SerializationException) {
+                _stats.value.copy(error = "Statistiques illisibles : ${e.message}")
             }
         }
     }

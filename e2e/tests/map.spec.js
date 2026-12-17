@@ -108,3 +108,86 @@ test('la page d’accueil choisit la langue du navigateur', async ({ browser, ba
   await expect(page).toHaveURL(/\/en\/$/);
   await ctx.close();
 });
+
+test('les statistiques du voyage', async ({ page, request }) => {
+  const stats = await (await request.get('/api/public/stats')).json();
+  expect(stats.departements.list.filter((d) => d.status === 'slept').map((d) => d.code).sort())
+    .toEqual(['40', '64']);
+  expect([stats.posts, stats.photos, stats.videos]).toEqual([1, 1, 1]);
+
+  await page.goto('/fr/');
+  await page.locator('#open-stats').click();
+  const panel = page.locator('#stats-panel');
+  await expect(panel).toBeVisible();
+  await expect(page.locator('#stats-title')).toHaveText('Le voyage en chiffres');
+  await expect(page.locator('#big-stats')).toContainText(`${stats.departements.crossed} sur 96`);
+  await expect(page.locator('#big-stats')).toContainText('départements où nous avons dormi');
+
+  // Une barre par jour ; un clic montre le trajet de ce jour-là.
+  const bars = page.locator('#chart rect');
+  await expect(bars).toHaveCount(stats.daily.length);
+  const longest = stats.records.longest_day;
+  await page.locator(`#chart rect[data-date="${longest.date}"]`).click();
+  await expect(page.locator('#day-chip')).toBeVisible();
+  await expect(page.locator('#day-chip-text')).toContainText(`${Math.round(longest.km)} km`);
+  await page.locator('#day-chip-close').click();
+  await expect(page.locator('#day-chip')).toBeHidden();
+
+  // Records : le plus long séjour, à Biarritz (une nuit, comme Mont-de-Marsan).
+  const stay = page.locator('.record', { hasText: 'Le plus long séjour' });
+  await expect(stay).toContainText('1 nuit · Pyrénées-Atlantiques');
+  await stay.click();
+  await expect(page.locator('.maplibregl-popup', { hasText: 'Le plus long séjour' })).toBeVisible();
+
+  // Échap ferme le panneau ; ouvrir un post le ferme aussi.
+  await page.keyboard.press('Escape');
+  await expect(panel).toBeHidden();
+  await page.locator('#open-stats').click();
+  await expect(panel).toBeVisible();
+  await page.goto(`/fr/p/${seed().published}`);
+  await expect(page.locator('#post')).toBeVisible();
+  await expect(panel).toBeHidden();
+});
+
+test('la carte des départements', async ({ page }) => {
+  await page.goto('/fr/');
+  const deps = page.waitForResponse(/departements\.geojson/);
+  await page.locator('#view-deps').click();
+  expect((await deps).ok()).toBeTruthy();
+  await expect(page.locator('#view-deps')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#legend-deps')).toBeVisible();
+  await expect(page.locator('#legend')).toBeHidden();
+
+  // Depuis la liste du panneau : la fiche du département s'ouvre sur la carte.
+  await page.locator('#open-stats').click();
+  await page.locator('.deps-group button', { hasText: 'Landes' }).click();
+  const popup = page.locator('.dep-popup');
+  await expect(popup).toContainText('Landes (40)');
+  await expect(popup).toContainText('Nous y avons dormi 1 nuit');
+
+  await page.locator('#view-route').click();
+  await expect(page.locator('#legend-deps')).toBeHidden();
+  await expect(page.locator('.dep-popup')).toHaveCount(0);
+});
+
+test('les statistiques en anglais, sur téléphone', async ({ browser, baseURL }) => {
+  const { devices } = require('@playwright/test');
+  const ctx = await browser.newContext({ ...devices['Pixel 7'], baseURL });
+  const page = await ctx.newPage();
+  await offlineMap(page);
+  await page.goto('/en/');
+  await page.locator('#open-stats').click();
+  await expect(page.locator('#stats-title')).toHaveText('The trip in numbers');
+  await expect(page.locator('#big-stats')).toContainText('départements we slept in');
+  // Sur téléphone, choisir un jour ferme le panneau pour montrer la carte.
+  await page.locator('#chart rect').first().click();
+  await expect(page.locator('#stats-panel')).toBeHidden();
+  await expect(page.locator('#day-chip')).toBeVisible();
+  await ctx.close();
+});
+
+test('un lien ouvre directement la carte des départements', async ({ page }) => {
+  await page.goto('/fr/#departements');
+  await expect(page.locator('#view-deps')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#legend-deps')).toBeVisible();
+});

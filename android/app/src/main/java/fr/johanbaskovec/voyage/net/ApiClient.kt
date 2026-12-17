@@ -75,11 +75,81 @@ data class SiteSettingsDto(
     @SerialName("public_delay_hours") val publicDelayHours: Int,
     @SerialName("default_public_delay_hours") val defaultPublicDelayHours: Int = 48,
     @SerialName("max_public_delay_hours") val maxPublicDelayHours: Int = 168,
+    /** Date de départ (AAAA-MM-JJ) : les positions d'avant ne comptent pas. */
+    @SerialName("trip_start") val tripStart: String? = null,
 )
 
 @Serializable
 private data class SiteSettingsRequest(
-    @SerialName("public_delay_hours") val publicDelayHours: Int,
+    @SerialName("public_delay_hours") val publicDelayHours: Int? = null,
+    /** Chaîne vide : efface la date. */
+    @SerialName("trip_start") val tripStart: String? = null,
+)
+
+/** Statistiques publiques du voyage (les mêmes que sur le site). */
+@Serializable
+data class StatsDto(
+    @SerialName("first_date") val firstDate: String? = null,
+    @SerialName("last_date") val lastDate: String? = null,
+    val days: Int = 0,
+    @SerialName("distance_km") val distanceKm: Double = 0.0,
+    val posts: Int = 0,
+    val photos: Int = 0,
+    val videos: Int = 0,
+    val departements: DepartementsDto = DepartementsDto(),
+    val daily: List<DailyKmDto> = emptyList(),
+    val records: RecordsDto = RecordsDto(),
+)
+
+@Serializable
+data class DepartementsDto(
+    val total: Int = 96,
+    val crossed: Int = 0,
+    val slept: Int = 0,
+    val list: List<DepartementVisitDto> = emptyList(),
+)
+
+@Serializable
+data class DepartementVisitDto(
+    val code: String,
+    val name: String,
+    val status: String,
+    @SerialName("first_date") val firstDate: String,
+    val days: Int,
+    val nights: Int,
+)
+
+@Serializable
+data class DailyKmDto(val date: String, val km: Double)
+
+@Serializable
+data class RecordsDto(
+    @SerialName("longest_day") val longestDay: DailyKmDto? = null,
+    val highest: PlaceDto? = null,
+    val north: PlaceDto? = null,
+    val south: PlaceDto? = null,
+    val east: PlaceDto? = null,
+    val west: PlaceDto? = null,
+    @SerialName("longest_stay") val longestStay: StayDto? = null,
+)
+
+@Serializable
+data class PlaceDto(
+    val lat: Double,
+    val lon: Double,
+    val date: String,
+    val departement: String? = null,
+    @SerialName("altitude_m") val altitudeM: Double? = null,
+)
+
+@Serializable
+data class StayDto(
+    val lat: Double,
+    val lon: Double,
+    val from: String,
+    val to: String,
+    val nights: Int,
+    val departement: String? = null,
 )
 
 @Serializable
@@ -291,8 +361,18 @@ class ApiClient {
 
     suspend fun setPublicDelay(server: String, token: String, hours: Int): SiteSettingsDto =
         json.decodeFromString(
-            call(server, "settings", token, json.encodeToString(SiteSettingsRequest(hours))),
+            call(server, "settings", token, json.encodeToString(SiteSettingsRequest(publicDelayHours = hours))),
         )
+
+    /** [date] au format AAAA-MM-JJ, ou null pour l'effacer. */
+    suspend fun setTripStart(server: String, token: String, date: String?): SiteSettingsDto =
+        json.decodeFromString(
+            call(server, "settings", token, json.encodeToString(SiteSettingsRequest(tripStart = date ?: ""))),
+        )
+
+    /** Statistiques publiques : pas besoin d'être connecté. */
+    suspend fun stats(server: String): StatsDto =
+        json.decodeFromString(call(server, "/api/public/stats", null, null))
 
     suspend fun uploadPhoto(server: String, token: String, clientId: String, file: File): PhotoDto =
         json.decodeFromString(
@@ -420,7 +500,8 @@ class ApiClient {
         method: String,
     ): String =
         withContext(Dispatchers.IO) {
-            val url = server.trimEnd('/') + "/api/v1/" + path
+            // Chemin absolu (« /api/public/… ») ou relatif à l'API des auteurs.
+            val url = server.trimEnd('/') + (if (path.startsWith("/")) path else "/api/v1/$path")
             val builder = Request.Builder().url(url).method(method, body)
             if (token != null) builder.header("Authorization", "Bearer $token")
             http.newCall(builder.build()).execute().use { res ->

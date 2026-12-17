@@ -163,6 +163,8 @@ struct SettingsResponse {
     /// Délai prévu par la configuration du serveur.
     default_public_delay_hours: i64,
     max_public_delay_hours: i64,
+    /// Date de départ (AAAA-MM-JJ) : les positions d'avant ne comptent pas.
+    trip_start: Option<chrono::NaiveDate>,
 }
 
 async fn settings_response(state: &AppState) -> AppResult<Json<SettingsResponse>> {
@@ -170,6 +172,7 @@ async fn settings_response(state: &AppState) -> AppResult<Json<SettingsResponse>
         public_delay_hours: settings::public_delay_hours(state).await?,
         default_public_delay_hours: state.config.public_delay_hours,
         max_public_delay_hours: settings::MAX_PUBLIC_DELAY_HOURS,
+        trip_start: settings::trip_start(&state.db).await?,
     }))
 }
 
@@ -184,6 +187,8 @@ async fn get_settings(
 #[derive(Deserialize)]
 struct SettingsRequest {
     public_delay_hours: Option<i64>,
+    /// « AAAA-MM-JJ », ou une chaîne vide pour l'effacer.
+    trip_start: Option<String>,
 }
 
 async fn update_settings(
@@ -202,6 +207,18 @@ async fn update_settings(
         settings::set_public_delay_hours(&state.db, hours).await?;
         state.track_cache.clear();
         tracing::info!(user = auth.user.username, hours, "public delay changed");
+    }
+    if let Some(date) = req.trip_start {
+        let date = match date.trim() {
+            "" => None,
+            d => Some(
+                d.parse::<chrono::NaiveDate>()
+                    .map_err(|_| AppError::BadRequest("trip_start must be YYYY-MM-DD".into()))?,
+            ),
+        };
+        settings::set_trip_start(&state.db, date).await?;
+        state.track_cache.clear();
+        tracing::info!(user = auth.user.username, ?date, "trip start changed");
     }
     settings_response(&state).await
 }

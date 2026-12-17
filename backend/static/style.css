@@ -656,6 +656,148 @@ body.page {
 .danger summary { cursor: pointer; color: #b5452c; font-size: 14px; }
 .danger .form { margin-top: 12px; }
 
+/* Trajet / départements, et lien vers les statistiques */
+.card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 14px;
+}
+.view-switch {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 2px;
+  background: var(--paper);
+}
+.view-switch button {
+  font: inherit;
+  font-size: 13px;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  border-radius: 999px;
+  padding: 4px 11px;
+  cursor: pointer;
+}
+.view-switch button[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
+.link-btn {
+  font: inherit;
+  font-size: 13px;
+  color: var(--ink);
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  padding: 0;
+  cursor: pointer;
+}
+.link-btn:hover, .link-btn:focus-visible { border-color: var(--terracotta); }
+#open-stats::after { content: " ›"; }
+
+.legend-deps { gap: 14px; }
+.legend .swatch { flex: none; width: 12px; height: 12px; border-radius: 3px; }
+.legend-deps > span { display: inline-flex; align-items: center; gap: 6px; }
+.swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  vertical-align: -1px;
+}
+.swatch.crossed { background: color-mix(in srgb, var(--sand) 75%, white); border: 1px solid var(--sand); }
+.swatch.slept { background: color-mix(in srgb, var(--terracotta) 75%, white); border: 1px solid var(--terracotta); }
+
+.day-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 14px 0 0;
+  padding: 6px 6px 6px 12px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: 13px;
+}
+.day-chip button {
+  font-size: 18px;
+  line-height: 1;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--paper) 18%, transparent);
+  color: var(--paper);
+  cursor: pointer;
+}
+
+.dep-popup span { display: block; }
+
+/* Panneau « Le voyage en chiffres » */
+.stats-panel h2 { margin-top: 4px; }
+.stats-panel h3 {
+  margin: 26px 0 8px;
+  font-family: var(--serif);
+  font-size: 19px;
+}
+.big-stats {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px 12px;
+  margin: 16px 0 0;
+}
+.big-stats > div { display: flex; flex-direction: column-reverse; justify-content: flex-end; }
+.big-stats dd {
+  margin: 0;
+  font-family: var(--serif);
+  font-size: 26px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+.big-stats dt { font-size: 12.5px; color: var(--muted); }
+.stats-panel .hint { margin: 0 0 10px; font-size: 13px; color: var(--muted); }
+.chart svg {
+  display: block;
+  width: 100%;
+  height: 130px;
+  border-bottom: 1px solid var(--line);
+}
+.chart rect { cursor: pointer; outline: none; }
+.chart rect:hover, .chart rect:focus { opacity: 0.7; }
+.chart-axis {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.chart-caption { min-height: 1.4em; margin: 6px 0 0; font-size: 13px; }
+.records { list-style: none; margin: 0; padding: 0; }
+.records li + li { border-top: 1px solid var(--line); }
+.record {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 9px 0;
+  font: inherit;
+  text-align: left;
+  color: var(--ink);
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.record:hover .record-label, .record:focus-visible .record-label { color: var(--terracotta); }
+.record-label { font-size: 12.5px; color: var(--muted); }
+.record-value { font-size: 15px; }
+.deps-group { margin: 0 0 10px; line-height: 1.7; font-size: 14px; }
+.deps-group .swatch { margin-right: 6px; }
+.deps-group strong { font-weight: 600; }
+.footnote { margin: 26px 0 0; font-size: 12px; line-height: 1.45; color: var(--muted); }
+
 /* Téléphone : la carte d'information passe en bas, plus compacte */
 @media (max-width: 600px) {
   .card {
@@ -672,7 +814,8 @@ body.page {
   .stats { margin-top: 12px; padding-top: 10px; }
   .stats dd { font-size: 20px; }
   .delay { margin-top: 10px; }
-  .maplibregl-ctrl-bottom-right { bottom: 210px; }
+  .maplibregl-ctrl-bottom-right { bottom: 250px; }
+  .card-actions { margin-top: 10px; }
 
   .post-panel {
     top: auto;

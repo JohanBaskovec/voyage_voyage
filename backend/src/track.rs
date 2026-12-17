@@ -12,6 +12,7 @@ pub struct RawPoint {
     pub lat: f64,
     pub lon: f64,
     pub accuracy: Option<f64>,
+    pub altitude: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -28,7 +29,7 @@ impl Zone {
 }
 
 /// Précision au-delà de laquelle un point est ignoré (mètres).
-const MAX_ACCURACY_M: f64 = 100.0;
+pub const MAX_ACCURACY_M: f64 = 100.0;
 /// Vitesse au-delà de laquelle un saut est considéré comme une erreur GPS
 /// (m/s, ≈ 350 km/h : un TGV passe, un saut de 50 km en une minute non).
 const MAX_SPEED_MPS: f64 = 97.0;
@@ -284,6 +285,7 @@ mod tests {
             lat,
             lon,
             accuracy: Some(10.0),
+            altitude: None,
         }
     }
 
