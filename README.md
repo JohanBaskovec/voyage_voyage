@@ -110,6 +110,14 @@ deploy/    Le serveur sur le VPS : mise en ligne, comptes, sauvegardes
 - **Date de départ** (accueil de l'appli) : les positions d'avant (vos
   essais) disparaissent de la carte et des statistiques, et le jour 1 est
   cette date. Elles restent sur le serveur : effacer la date les fait revenir.
+- **Notifications** dans l'appli : un message d'un proche (une notification
+  par personne, qui ouvre la conversation) ou de nouveaux commentaires (qui
+  ouvrent l'écran Commentaires). Rien n'est notifié deux fois, ni ce que vous
+  avez déjà vu dans l'appli ; quand l'un de vous deux lit une conversation,
+  sa notification disparaît aussi chez l'autre. Le téléphone demande au
+  serveur à chaque synchronisation, environ toutes les 15 minutes (Android
+  peut retarder un peu quand le téléphone dort), sans service Google. Les
+  deux catégories se règlent séparément dans les réglages Android de l'appli.
 - Contours des départements : IGN Admin Express (Licence ouverte), version
   simplifiée de [france-geojson](https://github.com/gregoiredavid/france-geojson),
   dans `backend/static/departements.geojson`.
@@ -208,4 +216,6 @@ installée à côté de la vraie et accepte un serveur en HTTP simple.
 
 ## Prochaines étapes
 
-- Notifications dans l'appli (nouveaux messages et commentaires).
+Les cinq étapes prévues sont faites. Avant le départ : choisir la date de
+départ dans l'appli, remettre le délai de publication à 48 h et supprimer
+les posts de test.

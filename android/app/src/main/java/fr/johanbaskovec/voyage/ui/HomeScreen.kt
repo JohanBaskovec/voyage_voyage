@@ -410,7 +410,7 @@ private fun PermissionsCard(p: PermissionState, actions: HomeActions) {
             if (!p.notifications) {
                 PermissionRow(
                     "Notifications",
-                    "Pour voir que l'enregistrement est en cours.",
+                    "Pour voir que l'enregistrement est en cours, et être prévenus quand vos proches écrivent.",
                     "Autoriser",
                     actions.onRequestNotifications,
                 )

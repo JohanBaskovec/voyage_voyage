@@ -27,7 +27,9 @@ import androidx.compose.ui.Modifier
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import fr.johanbaskovec.voyage.notify.Notifier
 import fr.johanbaskovec.voyage.ui.theme.VoyageTheme
+import kotlinx.coroutines.flow.MutableStateFlow
 
 class MainActivity : ComponentActivity() {
     private val vm: MainViewModel by viewModels()
@@ -44,8 +46,19 @@ class MainActivity : ComponentActivity() {
             vm.refreshPermissions()
         }
 
+    /** Écran demandé par une notification touchée, en attente d'être ouvert. */
+    private val opened = MutableStateFlow<Intent?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        opened.value = intent
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Pas après une recréation (rotation) : l'écran est déjà le bon.
+        if (savedInstanceState == null) opened.value = intent
         enableEdgeToEdge()
         setContent {
             VoyageTheme {
@@ -61,6 +74,28 @@ class MainActivity : ComponentActivity() {
                     editing = clientId
                     postsVm.open(clientId)
                     screen = "editor"
+                }
+
+                // Notification touchée : on ouvre la conversation ou les commentaires.
+                val toOpen by opened.collectAsStateWithLifecycle()
+                LaunchedEffect(toOpen) {
+                    val i = toOpen ?: return@LaunchedEffect
+                    when (i.getStringExtra(Notifier.EXTRA_SCREEN)) {
+                        "thread" -> {
+                            visitorId = i.getLongExtra(Notifier.EXTRA_VISITOR, 0)
+                            socialVm.openThread(visitorId)
+                            screen = "thread"
+                        }
+                        "comments" -> screen = "comments"
+                    }
+                    opened.value = null
+                }
+                // Conversation ou commentaires ouverts : leur notification n'a plus lieu d'être.
+                LaunchedEffect(screen, visitorId) {
+                    when (screen) {
+                        "thread" -> Notifier.cancelThread(this@MainActivity, visitorId)
+                        "comments" -> Notifier.cancelComments(this@MainActivity)
+                    }
                 }
 
                 // Les autorisations ont pu changer dans les réglages du téléphone.

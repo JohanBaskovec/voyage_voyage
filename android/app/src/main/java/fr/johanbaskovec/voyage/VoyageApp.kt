@@ -8,6 +8,7 @@ import fr.johanbaskovec.voyage.data.AppDatabase
 import fr.johanbaskovec.voyage.data.SettingsRepository
 import fr.johanbaskovec.voyage.data.TokenStore
 import fr.johanbaskovec.voyage.net.ApiClient
+import fr.johanbaskovec.voyage.notify.Notifier
 import fr.johanbaskovec.voyage.sync.SyncScheduler
 
 /** Objets partagés par toute l'appli. */
@@ -26,6 +27,7 @@ class VoyageApp : Application() {
         super.onCreate()
         container = AppContainer(this)
         createNotificationChannels()
+        Notifier.createChannels(this)
         SyncScheduler.schedulePeriodic(this)
     }
 

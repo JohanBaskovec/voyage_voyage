@@ -11,8 +11,11 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import fr.johanbaskovec.voyage.AppContainer
 import fr.johanbaskovec.voyage.container
 import fr.johanbaskovec.voyage.net.ApiException
+import fr.johanbaskovec.voyage.notify.Notifier
+import kotlinx.serialization.SerializationException
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -41,6 +44,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 if (batch.size < BATCH_SIZE) break
             }
             PostSync.run(c, settings.serverUrl, token)
+            notify(c, settings.serverUrl, token)
         } catch (e: ApiException) {
             Log.w(TAG, "sync failed: ${e.status} ${e.message}")
             if (e.isUnauthorized) {
@@ -62,6 +66,17 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         dao.purgeSynced(System.currentTimeMillis() - KEEP_SYNCED_MS)
         if (total > 0) Log.i(TAG, "uploaded $total points")
         return Result.success()
+    }
+
+    /** Messages et commentaires des proches : une erreur ici ne fait pas échouer la synchronisation. */
+    private suspend fun notify(c: AppContainer, server: String, token: String) {
+        try {
+            Notifier.check(applicationContext, c, server, token)
+        } catch (e: IOException) {
+            Log.w(TAG, "notification check failed", e)
+        } catch (e: SerializationException) {
+            Log.w(TAG, "notification check failed", e)
+        }
     }
 
     private companion object {

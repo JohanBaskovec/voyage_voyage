@@ -12,7 +12,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
-private val Context.dataStore by preferencesDataStore(name = "settings")
+// internal : les tests repartent de réglages vides (une seule instance par processus).
+internal val Context.dataStore by preferencesDataStore(name = "settings")
 
 const val DEFAULT_SERVER_URL = "https://voyage.johanbaskovec.fr"
 
@@ -28,6 +29,10 @@ data class AppSettings(
     val needsLogin: Boolean = false,
     /** Dernier commentaire vu dans l'écran Commentaires (pour compter les nouveaux). */
     val lastSeenCommentId: Long = 0,
+    /** Ce qui a déjà été notifié (voir NotifyPlanner). */
+    val notifiedMessagesAt: Long = 0,
+    val notifiedCommentId: Long = 0,
+    val notifyInitialized: Boolean = false,
 )
 
 /** Réglages non secrets de l'appli (le jeton est dans [TokenStore]). */
@@ -42,6 +47,9 @@ class SettingsRepository(private val context: Context) {
         val lastSyncError = stringPreferencesKey("last_sync_error")
         val needsLogin = booleanPreferencesKey("needs_login")
         val lastSeenCommentId = longPreferencesKey("last_seen_comment_id")
+        val notifiedMessagesAt = longPreferencesKey("notified_messages_at")
+        val notifiedCommentId = longPreferencesKey("notified_comment_id")
+        val notifyInitialized = booleanPreferencesKey("notify_initialized")
     }
 
     val settings: Flow<AppSettings> = context.dataStore.data.map { it.toSettings() }
@@ -60,6 +68,9 @@ class SettingsRepository(private val context: Context) {
         lastSyncError = this[Keys.lastSyncError],
         needsLogin = this[Keys.needsLogin] ?: false,
         lastSeenCommentId = this[Keys.lastSeenCommentId] ?: 0,
+        notifiedMessagesAt = this[Keys.notifiedMessagesAt] ?: 0,
+        notifiedCommentId = this[Keys.notifiedCommentId] ?: 0,
+        notifyInitialized = this[Keys.notifyInitialized] ?: false,
     )
 
     suspend fun setLoggedIn(serverUrl: String, username: String, displayName: String) {
@@ -83,6 +94,15 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setLastSeenCommentId(id: Long) {
         context.dataStore.edit { it[Keys.lastSeenCommentId] = maxOf(id, it[Keys.lastSeenCommentId] ?: 0) }
+    }
+
+    /** Ne recule jamais : un vieux résultat ne fait pas renotifier. */
+    suspend fun setNotified(messagesAt: Long, commentId: Long) {
+        context.dataStore.edit {
+            it[Keys.notifiedMessagesAt] = maxOf(messagesAt, it[Keys.notifiedMessagesAt] ?: 0)
+            it[Keys.notifiedCommentId] = maxOf(commentId, it[Keys.notifiedCommentId] ?: 0)
+            it[Keys.notifyInitialized] = true
+        }
     }
 
     suspend fun setNeedsLogin() {

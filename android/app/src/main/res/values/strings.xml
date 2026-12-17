@@ -6,4 +6,8 @@
     <string name="notification_title">Trajet en cours d\'enregistrement</string>
     <string name="notification_waiting">En attente du signal GPS…</string>
     <string name="notification_last_point">Dernière position : %1$s</string>
+    <string name="channel_messages">Messages de vos proches</string>
+    <string name="channel_messages_description">Un proche vous a écrit depuis le site</string>
+    <string name="channel_comments">Commentaires</string>
+    <string name="channel_comments_description">Nouveaux commentaires sous vos posts</string>
 </resources>

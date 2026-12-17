@@ -2,6 +2,7 @@ package fr.johanbaskovec.voyage.data
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
+import androidx.datastore.preferences.core.edit
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -14,6 +15,7 @@ import org.robolectric.annotation.Config
 class SettingsTest {
     @Test
     fun lastSeenCommentNeverGoesBack() = runBlocking {
+        ApplicationProvider.getApplicationContext<Application>().dataStore.edit { it.clear() }
         val settings = SettingsRepository(ApplicationProvider.getApplicationContext())
         assertEquals(0L, settings.current().lastSeenCommentId)
         settings.setLastSeenCommentId(12)

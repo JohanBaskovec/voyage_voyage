@@ -11,6 +11,7 @@ import fr.johanbaskovec.voyage.data.PointEntity
 import fr.johanbaskovec.voyage.net.ApiException
 import fr.johanbaskovec.voyage.net.DeviceDto
 import fr.johanbaskovec.voyage.net.StatsDto
+import fr.johanbaskovec.voyage.notify.Notifier
 import fr.johanbaskovec.voyage.sync.SyncScheduler
 import fr.johanbaskovec.voyage.tracking.LocationService
 import fr.johanbaskovec.voyage.tracking.PermissionState
@@ -240,6 +241,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             c.tokens.clear()
+            Notifier.cancelAll(getApplication())
             c.settings.setLoggedOut()
         }
     }
