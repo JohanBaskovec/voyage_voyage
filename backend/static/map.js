@@ -271,6 +271,7 @@
     body.querySelectorAll('.yt-play').forEach(function (b) { b.setAttribute('aria-label', T.play_video); });
     var site = document.querySelector('h1').textContent;
     document.title = post.title ? post.title + ' · ' + site : site;
+    loadComments(post.id);
 
     var gallery = document.getElementById('post-gallery');
     gallery.textContent = '';
@@ -314,6 +315,7 @@
 
   function renderError() {
     panel.classList.remove('loading');
+    document.getElementById('comments').hidden = true;
     document.getElementById('post-gallery').hidden = true;
     document.getElementById('post-meta').textContent = '';
     document.getElementById('post-title').hidden = true;
@@ -395,6 +397,190 @@
   function formatDuration(ms) {
     var s = Math.round(ms / 1000);
     return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+  }
+
+  // -------------------------------------------------------------------------
+  // Session (invités connectés) et commentaires
+
+  var session = { user: null };
+  var sessionPromise = getJson('/api/v1/web/session').then(function (s) {
+    session = s;
+    renderSession();
+  }, function () {});
+
+  function link(href, text) {
+    var a = document.createElement('a');
+    a.href = href;
+    a.textContent = text;
+    return a;
+  }
+
+  function renderSession() {
+    var nav = document.getElementById('session');
+    nav.textContent = '';
+    var here = location.pathname;
+    if (!session.user) {
+      nav.appendChild(link('/' + LANG + '/login?next=' + encodeURIComponent(here), T.login));
+    } else {
+      var hello = document.createElement('span');
+      hello.textContent = T.hello + ' ' + session.user.display_name;
+      nav.appendChild(hello);
+      if (!session.is_author) {
+        var msg = link('/' + LANG + '/messages', T.write_to_us);
+        if (session.unread_messages > 0) {
+          var badge = document.createElement('span');
+          badge.className = 'badge';
+          badge.textContent = session.unread_messages;
+          msg.appendChild(badge);
+        }
+        nav.appendChild(msg);
+      }
+      nav.appendChild(link('/' + LANG + '/account', T.account));
+    }
+    nav.hidden = false;
+  }
+
+  var commentsSection = document.getElementById('comments');
+  var commentList = document.getElementById('comment-list');
+  var commentForm = document.getElementById('comment-form');
+  var commentBody = document.getElementById('comment-body');
+  var commentError = commentForm.querySelector('.form-error');
+  commentBody.placeholder = T.comment_placeholder;
+  commentBody.setAttribute('aria-label', T.comment_placeholder);
+  document.getElementById('comment-submit').textContent = T.publish;
+  document.getElementById('comment-note').textContent = T.public_note;
+  var commentDate = new Intl.DateTimeFormat(T.locale, {
+    day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'
+  });
+
+  // keep : rechargement après un envoi, sans faire clignoter la section.
+  function loadComments(postId, keep) {
+    if (!keep) {
+      commentsSection.hidden = true;
+      commentError.hidden = true;
+    }
+    Promise.all([getJson('/api/public/posts/' + postId + '/comments'), sessionPromise]).then(function (r) {
+      if (currentPost !== postId) return;
+      renderComments(postId, r[0].comments);
+    }, function () {});
+  }
+
+  function renderComments(postId, comments) {
+    document.getElementById('comments-title').textContent =
+      T.comments + (comments.length ? ' (' + comments.length + ')' : '');
+    commentList.textContent = '';
+    if (!comments.length) {
+      var none = document.createElement('li');
+      none.className = 'comment-empty';
+      none.textContent = T.no_comments;
+      commentList.appendChild(none);
+    }
+    comments.forEach(function (c) {
+      var li = document.createElement('li');
+      li.className = 'comment' + (c.is_author ? ' by-author' : '');
+      var meta = document.createElement('p');
+      meta.className = 'comment-meta';
+      var name = document.createElement('strong');
+      name.textContent = c.author;
+      meta.appendChild(name);
+      if (c.is_author) {
+        var tag = document.createElement('span');
+        tag.className = 'comment-tag';
+        tag.textContent = T.traveller;
+        meta.appendChild(tag);
+      }
+      meta.appendChild(document.createTextNode(' · ' + commentDate.format(new Date(c.created_at))));
+      var me = session.user;
+      if (me && (me.id === c.user_id || session.is_author)) {
+        var del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'comment-delete';
+        del.textContent = T.delete;
+        del.addEventListener('click', function () { deleteComment(postId, c.id); });
+        meta.appendChild(del);
+      }
+      var body = document.createElement('p');
+      body.className = 'comment-body';
+      body.textContent = c.body;
+      li.appendChild(meta);
+      li.appendChild(body);
+      commentList.appendChild(li);
+    });
+    commentForm.hidden = !session.user;
+    commentForm.dataset.post = postId;
+    var loginP = document.getElementById('comment-login');
+    loginP.hidden = !!session.user;
+    if (!session.user) {
+      loginP.textContent = T.comments_invite_only + ' ';
+      loginP.appendChild(link('/' + LANG + '/login?next=' + encodeURIComponent(location.pathname), T.login));
+    }
+    commentsSection.hidden = false;
+  }
+
+  function sendJson(method, url, body) {
+    return fetch(url, {
+      method: method,
+      credentials: 'same-origin',
+      headers: body ? { 'Content-Type': 'application/json' } : {},
+      body: body ? JSON.stringify(body) : undefined
+    }).then(function (r) {
+      if (r.status === 204) return null;
+      return r.json().catch(function () { return {}; }).then(function (data) {
+        if (!r.ok) {
+          var err = new Error(data.error || 'HTTP ' + r.status);
+          err.status = r.status;
+          err.code = data.error;
+          throw err;
+        }
+        return data;
+      });
+    }, function () {
+      var err = new Error('network');
+      err.code = 'network';
+      throw err;
+    });
+  }
+
+  function errorText(err) {
+    if (err.code === 'network') return T.errors.network;
+    if (err.status === 401) return T.errors.session_expired;
+    if (err.status === 429) return T.errors.rate_limited;
+    return T.errors[err.code] || T.errors.generic;
+  }
+
+  commentForm.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var postId = Number(commentForm.dataset.post);
+    if (commentForm.classList.contains('busy')) return;
+    if (!commentBody.value.trim()) {
+      commentError.textContent = T.errors.empty;
+      commentError.hidden = false;
+      return;
+    }
+    commentForm.classList.add('busy');
+    commentError.hidden = true;
+    sendJson('POST', '/api/v1/posts/' + postId + '/comments', { body: commentBody.value }).then(function () {
+      commentBody.value = '';
+      loadComments(postId, true);
+    }, function (err) {
+      commentError.textContent = errorText(err);
+      commentError.hidden = false;
+    }).then(function () {
+      commentForm.classList.remove('busy');
+    });
+  });
+
+  commentBody.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) commentForm.requestSubmit();
+  });
+
+  function deleteComment(postId, id) {
+    if (!window.confirm(T.delete_confirm)) return;
+    sendJson('DELETE', '/api/v1/comments/' + id).then(function () {
+      loadComments(postId, true);
+    }, function (err) {
+      window.alert(errorText(err));
+    });
   }
 
   // Ouvert sans attendre la carte (une fois toutes les variables prêtes).

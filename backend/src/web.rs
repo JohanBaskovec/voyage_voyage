@@ -26,6 +26,7 @@ pub fn router() -> Router<AppState> {
         .route("/{lang}/", get(map_page))
         .route("/{lang}", get(lang_redirect))
         .route("/{lang}/p/{id}", get(post_page))
+        .merge(crate::pages::router())
         .route("/api/public/track", get(public_track))
         .route("/static/{*path}", get(static_file))
         .route("/healthz", get(|| async { "ok" }))
@@ -41,7 +42,7 @@ pub enum Lang {
 }
 
 impl Lang {
-    fn parse(s: &str) -> Option<Self> {
+    pub(crate) fn parse(s: &str) -> Option<Self> {
         match s {
             "fr" => Some(Lang::Fr),
             "en" => Some(Lang::En),
@@ -49,7 +50,7 @@ impl Lang {
         }
     }
 
-    fn code(self) -> &'static str {
+    pub(crate) fn code(self) -> &'static str {
         match self {
             Lang::Fr => "fr",
             Lang::En => "en",
@@ -103,6 +104,20 @@ struct JsTexts {
     photos: &'static str,
     post_error: &'static str,
     play_video: &'static str,
+    comments: &'static str,
+    no_comments: &'static str,
+    comment_placeholder: &'static str,
+    publish: &'static str,
+    comments_invite_only: &'static str,
+    login: &'static str,
+    delete: &'static str,
+    delete_confirm: &'static str,
+    public_note: &'static str,
+    hello: &'static str,
+    write_to_us: &'static str,
+    account: &'static str,
+    traveller: &'static str,
+    errors: crate::pages::JsErrors,
 }
 
 fn texts(lang: Lang) -> Texts {
@@ -125,6 +140,20 @@ fn texts(lang: Lang) -> Texts {
                 photos: "photos",
                 post_error: "Impossible d'afficher ce post pour le moment.",
                 play_video: "Lire la vidéo",
+                comments: "Commentaires",
+                no_comments: "Pas encore de commentaire.",
+                comment_placeholder: "Écrire un commentaire…",
+                publish: "Publier",
+                comments_invite_only: "Les commentaires sont réservés à nos proches, sur invitation.",
+                login: "Se connecter",
+                delete: "Supprimer",
+                delete_confirm: "Supprimer ce commentaire\u{202f}?",
+                public_note: "Visible par tous les visiteurs du site.",
+                hello: "Bonjour",
+                write_to_us: "Nous écrire",
+                account: "Mon compte",
+                traveller: "en route",
+                errors: crate::pages::errors(lang),
             },
         },
         Lang::En => Texts {
@@ -145,6 +174,20 @@ fn texts(lang: Lang) -> Texts {
                 photos: "photos",
                 post_error: "This post cannot be shown right now.",
                 play_video: "Play the video",
+                comments: "Comments",
+                no_comments: "No comments yet.",
+                comment_placeholder: "Write a comment…",
+                publish: "Post",
+                comments_invite_only: "Comments are open to our friends and family, by invitation.",
+                login: "Sign in",
+                delete: "Delete",
+                delete_confirm: "Delete this comment?",
+                public_note: "Visible to every visitor of the site.",
+                hello: "Hello",
+                write_to_us: "Write to us",
+                account: "My account",
+                traveller: "on the road",
+                errors: crate::pages::errors(lang),
             },
         },
     }
@@ -181,7 +224,7 @@ struct MapPage {
 
 /// Politique de sécurité du contenu : seuls nos scripts s'exécutent ;
 /// les tuiles de carte viennent d'OpenFreeMap.
-const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+pub(crate) const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
     img-src 'self' data: blob: https://tiles.openfreemap.org https://i.ytimg.com; \
     connect-src 'self' https://tiles.openfreemap.org; worker-src blob:; child-src blob:; \
     frame-src https://www.youtube-nocookie.com; \
@@ -371,7 +414,7 @@ struct Assets;
 
 /// URL d'un fichier statique avec une empreinte de version, pour que les
 /// navigateurs puissent le garder en cache indéfiniment.
-fn asset_url(path: &str) -> String {
+pub(crate) fn asset_url(path: &str) -> String {
     match Assets::get(path) {
         Some(file) => format!(
             "/static/{path}?v={}",

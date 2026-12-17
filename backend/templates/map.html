@@ -42,6 +42,7 @@
 
     <p class="message" id="message" hidden></p>
     {% if !delay_notice.is_empty() %}<p class="delay">{{ delay_notice }}</p>{% endif %}
+    <nav class="session" id="session" hidden></nav>
   </header>
 
   <article class="post-panel" id="post" hidden aria-live="polite">
@@ -52,6 +53,19 @@
         <p class="post-meta" id="post-meta"></p>
         <h2 id="post-title"></h2>
         <div class="post-body" id="post-body"></div>
+        <section class="comments" id="comments" hidden>
+          <h3 id="comments-title"></h3>
+          <ol class="comment-list" id="comment-list"></ol>
+          <form class="comment-form" id="comment-form" novalidate hidden>
+            <textarea id="comment-body" name="body" rows="3" maxlength="2000"></textarea>
+            <p class="form-error" role="alert" hidden></p>
+            <div class="comment-actions">
+              <small id="comment-note"></small>
+              <button class="btn btn-small" type="submit" id="comment-submit"></button>
+            </div>
+          </form>
+          <p class="comment-login" id="comment-login" hidden></p>
+        </section>
       </div>
     </div>
   </article>

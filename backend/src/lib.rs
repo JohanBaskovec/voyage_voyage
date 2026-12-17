@@ -1,10 +1,14 @@
+pub mod accounts;
 pub mod api;
 pub mod auth;
 pub mod backup;
+pub mod comments;
 pub mod config;
 pub mod db;
 pub mod error;
 pub mod markdown;
+pub mod messages;
+pub mod pages;
 pub mod photos;
 pub mod posts;
 pub mod settings;
@@ -32,6 +36,8 @@ pub struct AppState {
     pub db: SqlitePool,
     pub config: Arc<Config>,
     pub login_limiter: Arc<RateLimiter>,
+    /// Limite le débit des commentaires et des messages, par compte.
+    pub action_limiter: Arc<RateLimiter>,
     pub track_cache: Arc<TrackCache>,
     /// Sérialise les écritures des vidéos envoyées par morceaux.
     pub upload_lock: Arc<tokio::sync::Mutex<()>>,
@@ -44,6 +50,8 @@ impl AppState {
             config: Arc::new(config),
             // 10 échecs par quart d'heure, par IP et par identifiant.
             login_limiter: Arc::new(RateLimiter::new(10, Duration::from_secs(15 * 60))),
+            // 20 commentaires ou messages par quart d'heure et par compte.
+            action_limiter: Arc::new(RateLimiter::new(20, Duration::from_secs(15 * 60))),
             track_cache: Arc::new(TrackCache::default()),
             upload_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
@@ -52,9 +60,17 @@ impl AppState {
 
 pub fn router(state: AppState) -> Router {
     Router::new()
-        .nest("/api/v1", api::router().merge(posts::api_router()))
+        .nest(
+            "/api/v1",
+            api::router()
+                .merge(posts::api_router())
+                .merge(accounts::api_router())
+                .merge(comments::api_router())
+                .merge(messages::api_router()),
+        )
         .merge(web::router())
         .merge(posts::public_router())
+        .merge(comments::public_router())
         .layer(SetResponseHeaderLayer::overriding(
             X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),

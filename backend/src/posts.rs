@@ -508,6 +508,17 @@ pub struct PublicPost {
     pub photos: Vec<PhotoOut>,
 }
 
+/// Le post est-il visible sur le site ?
+pub async fn is_public(state: &AppState, id: i64) -> anyhow::Result<bool> {
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS(SELECT 1 FROM posts p WHERE p.id = ? AND {VISIBLE})"
+    )))
+    .bind(id)
+    .bind(public_cutoff(state).await?)
+    .fetch_one(&state.db)
+    .await?)
+}
+
 pub async fn load_public_post(state: &AppState, id: i64) -> anyhow::Result<Option<PublicPost>> {
     let row: Option<PostRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{POST_SELECT} WHERE p.id = ? AND {VISIBLE}"

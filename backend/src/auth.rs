@@ -10,7 +10,8 @@ use argon2::Argon2;
 use argon2::password_hash::phc::PasswordHash;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use axum::extract::{ConnectInfo, FromRequestParts};
-use axum::http::header::AUTHORIZATION;
+use axum::http::HeaderMap;
+use axum::http::header::{AUTHORIZATION, COOKIE, ORIGIN};
 use axum::http::request::Parts;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -103,6 +104,14 @@ pub fn validate_username(username: &str) -> Result<(), String> {
     }
 }
 
+/// Nom affiché sous les commentaires : 1 à 40 caractères, sans caractère
+/// de contrôle. Renvoie le nom nettoyé.
+pub fn clean_display_name(name: &str) -> Option<String> {
+    let name: String = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let ok = (1..=40).contains(&name.chars().count()) && !name.chars().any(char::is_control);
+    ok.then_some(name)
+}
+
 pub async fn create_user(
     db: &SqlitePool,
     username: &str,
@@ -159,7 +168,8 @@ pub async fn check_credentials(
     password: &str,
 ) -> Result<Option<User>, AppError> {
     let row: Option<(i64, String, String, String, String)> = sqlx::query_as(
-        "SELECT id, username, display_name, role, password_hash FROM users WHERE username = ?",
+        "SELECT id, username, display_name, role, password_hash FROM users
+         WHERE username = ? AND disabled_at IS NULL",
     )
     .bind(username)
     .fetch_optional(db)
@@ -220,7 +230,11 @@ pub async fn create_device(
     Ok((id, token))
 }
 
-/// Utilisateur authentifié par un jeton `Authorization: Bearer vv_...`.
+/// Nom du cookie de session du site (même jeton qu'un appareil de l'appli).
+pub const SESSION_COOKIE: &str = "vv_session";
+
+/// Utilisateur authentifié, par l'appli (`Authorization: Bearer vv_...`)
+/// ou par le site (cookie `vv_session`).
 #[derive(Debug, Clone)]
 pub struct AuthUser {
     pub user: User,
@@ -232,52 +246,116 @@ impl AuthUser {
         Role::parse(&self.user.role)
     }
 
+    pub fn is_author(&self) -> bool {
+        self.role() == Role::Author
+    }
+
     pub fn require_author(&self) -> Result<(), AppError> {
-        if self.role() == Role::Author {
+        if self.is_author() {
             Ok(())
         } else {
             Err(AppError::Forbidden)
         }
     }
+
+    pub fn require_visitor(&self) -> Result<(), AppError> {
+        if self.is_author() {
+            Err(AppError::Forbidden)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Valeur d'un cookie dans l'en-tête `Cookie`.
+pub fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers
+        .get_all(COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|kv| kv.trim().split_once('='))
+        .find(|(k, _)| *k == name)
+        .map(|(_, v)| v.trim())
+}
+
+/// Protection CSRF des requêtes du site : une requête qui modifie quelque
+/// chose doit venir de nos propres pages. Les navigateurs envoient `Origin`
+/// sur ces requêtes ; sinon on se rabat sur `Sec-Fetch-Site`.
+pub fn same_origin(headers: &HeaderMap, base_url: &str) -> bool {
+    if let Some(origin) = headers.get(ORIGIN).and_then(|v| v.to_str().ok()) {
+        return origin == site_origin(base_url);
+    }
+    headers
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v == "same-origin")
+}
+
+/// « https://exemple.fr/chemin/ » → « https://exemple.fr ».
+fn site_origin(base_url: &str) -> &str {
+    let after_scheme = base_url.find("://").map(|i| i + 3).unwrap_or(0);
+    match base_url[after_scheme..].find('/') {
+        Some(i) => &base_url[..after_scheme + i],
+        None => base_url,
+    }
+}
+
+/// Session du site, si le cookie est présent et valide.
+pub async fn user_from_token(db: &SqlitePool, token: &str) -> Result<Option<AuthUser>, AppError> {
+    let row: Option<(i64, i64, String, String, String)> = sqlx::query_as(
+        "SELECT d.id, u.id, u.username, u.display_name, u.role
+         FROM devices d JOIN users u ON u.id = d.user_id
+         WHERE d.token_hash = ? AND d.revoked_at IS NULL AND u.disabled_at IS NULL",
+    )
+    .bind(token_hash(token))
+    .fetch_optional(db)
+    .await?;
+    let Some((device_id, id, username, display_name, role)) = row else {
+        return Ok(None);
+    };
+    sqlx::query("UPDATE devices SET last_used_at = ? WHERE id = ?")
+        .bind(now_ms())
+        .bind(device_id)
+        .execute(db)
+        .await?;
+    Ok(Some(AuthUser {
+        user: User {
+            id,
+            username,
+            display_name,
+            role,
+        },
+        device_id,
+    }))
 }
 
 impl FromRequestParts<AppState> for AuthUser {
     type Rejection = AppError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
-        let token = parts
+        let bearer = parts
             .headers
             .get(AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
-            .map(str::trim)
-            .ok_or(AppError::Unauthorized)?;
-
-        let row: Option<(i64, i64, String, String, String)> = sqlx::query_as(
-            "SELECT d.id, u.id, u.username, u.display_name, u.role
-             FROM devices d JOIN users u ON u.id = d.user_id
-             WHERE d.token_hash = ? AND d.revoked_at IS NULL",
-        )
-        .bind(token_hash(token))
-        .fetch_optional(&state.db)
-        .await?;
-        let (device_id, id, username, display_name, role) = row.ok_or(AppError::Unauthorized)?;
-
-        sqlx::query("UPDATE devices SET last_used_at = ? WHERE id = ?")
-            .bind(now_ms())
-            .bind(device_id)
-            .execute(&state.db)
-            .await?;
-
-        Ok(AuthUser {
-            user: User {
-                id,
-                username,
-                display_name,
-                role,
-            },
-            device_id,
-        })
+            .map(str::trim);
+        let token = match bearer {
+            Some(t) => t,
+            None => {
+                let t =
+                    cookie_value(&parts.headers, SESSION_COOKIE).ok_or(AppError::Unauthorized)?;
+                // Le navigateur joint le cookie tout seul : on vérifie que
+                // la requête vient bien du site.
+                if !parts.method.is_safe() && !same_origin(&parts.headers, &state.config.base_url) {
+                    return Err(AppError::Forbidden);
+                }
+                t
+            }
+        };
+        user_from_token(&state.db, token)
+            .await?
+            .ok_or(AppError::Unauthorized)
     }
 }
 
@@ -367,6 +445,16 @@ impl RateLimiter {
         map.entry(key.to_owned()).or_default().push(now);
     }
 
+    /// Pour limiter un débit d'actions (commentaires, messages) : renvoie
+    /// `false` si le quota est atteint, sinon compte l'action.
+    pub fn try_acquire(&self, key: &str) -> bool {
+        if self.is_blocked(key) {
+            return false;
+        }
+        self.record_failure(key);
+        true
+    }
+
     pub fn reset(&self, key: &str) {
         self.failures.lock().unwrap().remove(key);
     }
@@ -427,11 +515,38 @@ mod tests {
     }
 
     #[test]
+    fn cookies_and_origin() {
+        let mut h = HeaderMap::new();
+        h.insert(COOKIE, "a=1; vv_session=vv_abc ; b=2".parse().unwrap());
+        assert_eq!(cookie_value(&h, SESSION_COOKIE), Some("vv_abc"));
+        assert_eq!(cookie_value(&h, "c"), None);
+
+        let base = "https://voyage.exemple.fr/";
+        assert!(!same_origin(&h, base));
+        h.insert(ORIGIN, "https://voyage.exemple.fr".parse().unwrap());
+        assert!(same_origin(&h, base));
+        h.insert(ORIGIN, "https://evil.exemple".parse().unwrap());
+        assert!(!same_origin(&h, base));
+        let mut h = HeaderMap::new();
+        h.insert("sec-fetch-site", "same-origin".parse().unwrap());
+        assert!(same_origin(&h, base));
+        h.insert("sec-fetch-site", "cross-site".parse().unwrap());
+        assert!(!same_origin(&h, base));
+        assert_eq!(
+            site_origin("http://localhost:8080/x"),
+            "http://localhost:8080"
+        );
+    }
+
+    #[test]
     fn username_validation() {
         assert!(validate_username("johan").is_ok());
         assert!(validate_username("a").is_err());
         assert!(validate_username("with space").is_err());
         assert!(validate_password("short").is_err());
         assert!(validate_password("long enough pw").is_ok());
+        assert_eq!(clean_display_name("  Mamie   Jo "), Some("Mamie Jo".into()));
+        assert_eq!(clean_display_name("   "), None);
+        assert_eq!(clean_display_name(&"x".repeat(41)), None);
     }
 }

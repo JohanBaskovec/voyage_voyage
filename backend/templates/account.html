@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="{{ lang }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>{{ page_title }}</title>
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#fbf6ee">
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="{{ css_url }}">
+</head>
+<body class="page" data-page="{{ page }}" data-lang="{{ lang }}">
+<main class="sheet">
+  <nav class="sheet-nav">
+    <a class="back" href="/{{ lang }}/">{{ t.back_to_map }}</a>
+    <a class="lang" id="other-lang" href="/{{ other_lang }}/{{ page }}" hreflang="{{ other_lang }}" lang="{{ other_lang }}">{{ t.other_lang_label }}</a>
+  </nav>
+  <p class="sheet-site">{{ site_title }}</p>
+
+{% if page == "login" %}
+  <h1>{{ t.login_title }}</h1>
+  <p class="lead">{{ t.login_intro }}</p>
+  <form id="login-form" class="form" novalidate>
+    <label>{{ t.username }}
+      <input name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required>
+    </label>
+    <label>{{ t.password }}
+      <input name="password" type="password" autocomplete="current-password" required>
+    </label>
+    <label class="check"><input type="checkbox" class="show-pw"> {{ t.show_password }}</label>
+    <p class="form-error" role="alert" hidden></p>
+    <button class="btn" type="submit">{{ t.login_button }}</button>
+  </form>
+  <p class="help">{{ t.login_help }}</p>
+
+{% else if page == "join" %}
+  <section id="join-checking">
+    <p class="lead">{{ t.checking }}</p>
+  </section>
+
+  <section id="join-invalid" hidden>
+    <h1>{{ t.invalid_link_title }}</h1>
+    <p class="lead">{{ t.invalid_link }}</p>
+  </section>
+
+  <section id="join-invite" hidden>
+    <h1>{{ t.join_title }}</h1>
+    <p class="lead">{{ t.join_intro }}</p>
+    <form id="invite-form" class="form" novalidate>
+      <label>{{ t.display_name }}
+        <input name="display_name" maxlength="40" autocomplete="nickname" required>
+        <small>{{ t.display_name_help }}</small>
+      </label>
+      <label>{{ t.username }}
+        <input name="username" maxlength="32" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required>
+        <small>{{ t.username_help }}</small>
+      </label>
+      <label>{{ t.password }}
+        <input name="password" type="password" autocomplete="new-password" minlength="10" required>
+        <small>{{ t.password_help }}</small>
+      </label>
+      <label class="check"><input type="checkbox" class="show-pw"> {{ t.show_password }}</label>
+      <p class="note">{{ t.privacy_note }}</p>
+      <p class="form-error" role="alert" hidden></p>
+      <button class="btn" type="submit">{{ t.join_button }}</button>
+    </form>
+  </section>
+
+  <section id="join-reset" hidden>
+    <h1>{{ t.reset_title }}</h1>
+    <p class="lead">{{ t.reset_intro }} <strong id="reset-username"></strong></p>
+    <form id="reset-form" class="form" novalidate>
+      <input name="username" autocomplete="username" hidden>
+      <label>{{ t.new_password }}
+        <input name="password" type="password" autocomplete="new-password" minlength="10" required>
+        <small>{{ t.password_help }}</small>
+      </label>
+      <label class="check"><input type="checkbox" class="show-pw"> {{ t.show_password }}</label>
+      <p class="form-error" role="alert" hidden></p>
+      <button class="btn" type="submit">{{ t.reset_button }}</button>
+    </form>
+  </section>
+
+{% else if page == "messages" %}
+  <h1>{{ t.messages_title }}</h1>
+  <p class="lead">{{ t.messages_intro }}</p>
+  <div id="needs-session" hidden>
+    <div class="thread" id="thread" aria-live="polite"></div>
+    <form id="message-form" class="form composer" novalidate>
+      <label for="message-body" class="sr-only">{{ t.message_label }}</label>
+      <textarea id="message-body" name="body" rows="3" maxlength="2000" placeholder="{{ t.message_label }}…" required></textarea>
+      <p class="form-error" role="alert" hidden></p>
+      <button class="btn" type="submit">{{ t.send }}</button>
+    </form>
+  </div>
+
+{% else %}
+  <h1>{{ t.account_title }}</h1>
+  <p class="lead" id="account-summary"></p>
+  <div id="needs-session" hidden>
+    <form id="profile-form" class="form" novalidate>
+      <label>{{ t.display_name }}
+        <input name="display_name" maxlength="40" autocomplete="nickname" required>
+        <small>{{ t.display_name_help }}</small>
+      </label>
+      <p class="form-error" role="alert" hidden></p>
+      <p class="form-ok" role="status" hidden></p>
+      <button class="btn" type="submit">{{ t.save }}</button>
+    </form>
+
+    <form id="password-form" class="form" novalidate>
+      <h2>{{ t.password_title }}</h2>
+      <input name="username" autocomplete="username" hidden>
+      <label>{{ t.current_password }}
+        <input name="current" type="password" autocomplete="current-password" required>
+      </label>
+      <label>{{ t.new_password }}
+        <input name="new" type="password" autocomplete="new-password" minlength="10" required>
+        <small>{{ t.password_help }} {{ t.password_note }}</small>
+      </label>
+      <label class="check"><input type="checkbox" class="show-pw"> {{ t.show_password }}</label>
+      <p class="form-error" role="alert" hidden></p>
+      <p class="form-ok" role="status" hidden></p>
+      <button class="btn" type="submit">{{ t.save }}</button>
+    </form>
+
+    <p><button class="btn btn-quiet" id="logout" type="button">{{ t.logout }}</button></p>
+
+    <details class="danger" id="delete-section" hidden>
+      <summary>{{ t.delete_title }}</summary>
+      <form id="delete-form" class="form" novalidate>
+        <p class="note">{{ t.delete_intro }}</p>
+        <label>{{ t.password }}
+          <input name="password" type="password" autocomplete="current-password" required>
+        </label>
+        <p class="form-error" role="alert" hidden></p>
+        <button class="btn btn-danger" type="submit">{{ t.delete_button }}</button>
+      </form>
+    </details>
+  </div>
+{% endif %}
+</main>
+<script type="application/json" id="texts">{{ js_texts|safe }}</script>
+<script src="{{ js_url }}"></script>
+</body>
+</html>
