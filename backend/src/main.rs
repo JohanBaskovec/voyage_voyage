@@ -40,6 +40,10 @@ enum UserCommand {
         /// Nom affiché sur le site (par défaut : l'identifiant).
         #[arg(long)]
         display_name: Option<String>,
+        /// Lit le mot de passe sur l'entrée standard (scripts, tests
+        /// automatiques) au lieu de le demander au clavier.
+        #[arg(long)]
+        password_stdin: bool,
     },
     /// Change le mot de passe d'un compte et déconnecte tous ses appareils.
     Passwd { username: String },
@@ -145,14 +149,29 @@ fn ask_new_password() -> anyhow::Result<String> {
     Ok(password)
 }
 
+fn read_password_stdin() -> anyhow::Result<String> {
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    let password = line.trim_end_matches(['\r', '\n']).to_owned();
+    if let Err(msg) = auth::validate_password(&password) {
+        bail!(msg);
+    }
+    Ok(password)
+}
+
 async fn user_command(pool: &sqlx::SqlitePool, cmd: UserCommand) -> anyhow::Result<()> {
     match cmd {
         UserCommand::Add {
             username,
             display_name,
+            password_stdin,
         } => {
             auth::validate_username(&username).map_err(anyhow::Error::msg)?;
-            let password = ask_new_password()?;
+            let password = if password_stdin {
+                read_password_stdin()?
+            } else {
+                ask_new_password()?
+            };
             let display_name = display_name.unwrap_or_else(|| username.clone());
             auth::create_user(pool, &username, &display_name, &password, Role::Author).await?;
             println!("Compte « {username} » créé.");

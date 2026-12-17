@@ -1,0 +1,11 @@
+{
+  "name": "voyage-e2e",
+  "private": true,
+  "description": "Tests du site dans un vrai navigateur (Playwright), contre un serveur de test.",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0"
+  }
+}

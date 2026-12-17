@@ -2,9 +2,9 @@ name: Backend
 
 on:
   push:
-    paths: ["backend/**", ".github/workflows/backend.yml"]
+    paths: ["backend/**", "e2e/**", ".github/workflows/backend.yml"]
   pull_request:
-    paths: ["backend/**", ".github/workflows/backend.yml"]
+    paths: ["backend/**", "e2e/**", ".github/workflows/backend.yml"]
   workflow_dispatch:
 
 jobs:
@@ -26,6 +26,26 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      # Tests du site dans un vrai navigateur, contre un serveur de test :
+      # un échec bloque le déploiement, comme les tests ci-dessus.
+      - run: cargo build
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      - name: Tests du site (Playwright)
+        working-directory: e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npx playwright test
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: rapport-tests-site
+          path: e2e/playwright-report
+          retention-days: 14
       # Binaire statique : il tourne sur n'importe quel Linux x86_64.
       - run: cargo build --release --target x86_64-unknown-linux-musl
       - uses: actions/upload-artifact@v4

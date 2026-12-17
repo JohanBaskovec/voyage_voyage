@@ -78,6 +78,7 @@ fn session(set_cookie: &Option<String>) -> String {
 }
 
 struct World {
+    state: AppState,
     app: Router,
     author: String,
     public_post: i64,
@@ -85,6 +86,10 @@ struct World {
 }
 
 async fn setup() -> World {
+    setup_with(Config::for_tests()).await
+}
+
+async fn setup_with(config: Config) -> World {
     let pool = db::connect_memory().await.unwrap();
     auth::create_user(
         &pool,
@@ -95,8 +100,8 @@ async fn setup() -> World {
     )
     .await
     .unwrap();
-    let state = AppState::new(pool, Config::for_tests());
-    let app = router(state);
+    let state = AppState::new(pool, config);
+    let app = router(state.clone());
     let r = call(
         &app,
         "POST",
@@ -132,6 +137,7 @@ async fn setup() -> World {
         ids.push(r.body["id"].as_i64().unwrap());
     }
     World {
+        state,
         app,
         author,
         public_post: ids[0],
@@ -885,4 +891,240 @@ async fn password_links_and_account_page() {
     )
     .await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn comments_and_messages_are_rate_limited() {
+    let w = setup().await;
+    let token = invite(&w, "").await;
+    let mamie = session(&join(&w, &token, "mamie").await.cookie);
+    let url = format!("/api/v1/posts/{}/comments", w.public_post);
+    for i in 0..20 {
+        let r = call(
+            &w.app,
+            "POST",
+            &url,
+            Some(&mamie),
+            true,
+            Some(json!({ "body": format!("n°{i}") })),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::CREATED, "commentaire {i}");
+    }
+    let r = call(
+        &w.app,
+        "POST",
+        &url,
+        Some(&mamie),
+        true,
+        Some(json!({"body": "un de trop"})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    // Quota séparé pour les messages, et pour chaque compte.
+    let r = call(
+        &w.app,
+        "POST",
+        "/api/v1/messages",
+        Some(&mamie),
+        true,
+        Some(json!({"body": "Coucou"})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED);
+    let r = call(
+        &w.app,
+        "POST",
+        &url,
+        Some(&w.author),
+        false,
+        Some(json!({"body": "Merci à tous"})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED);
+    // Un texte refusé (vide) ne consomme pas le quota.
+    let r = call(
+        &w.app,
+        "POST",
+        "/api/v1/messages",
+        Some(&mamie),
+        true,
+        Some(json!({"body": " "})),
+    )
+    .await;
+    assert_eq!(r.body["error"], "empty");
+}
+
+#[tokio::test]
+async fn expired_invitations_are_refused() {
+    let w = setup().await;
+    let token = invite(&w, "Tata").await;
+    sqlx::query("UPDATE invitations SET expires_at = ?")
+        .bind(now_ms() - 1)
+        .execute(&w.state.db)
+        .await
+        .unwrap();
+    let r = call(
+        &w.app,
+        "POST",
+        "/api/v1/join/check",
+        None,
+        false,
+        Some(json!({ "token": token })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    assert_eq!(join(&w, &token, "tata").await.status, StatusCode::NOT_FOUND);
+    let r = call(
+        &w.app,
+        "GET",
+        "/api/v1/invitations",
+        Some(&w.author),
+        false,
+        None,
+    )
+    .await;
+    assert_eq!(r.body["invitations"][0]["status"], "expired");
+    // Aucun compte n'a été créé.
+    let r = call(
+        &w.app,
+        "GET",
+        "/api/v1/visitors",
+        Some(&w.author),
+        false,
+        None,
+    )
+    .await;
+    assert_eq!(r.body["visitors"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn guessing_links_is_slowed_down() {
+    let w = setup().await;
+    let token = invite(&w, "").await;
+    for _ in 0..10 {
+        let r = call(
+            &w.app,
+            "POST",
+            "/api/v1/join/check",
+            None,
+            false,
+            Some(json!({ "token": "vv_devine" })),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND);
+    }
+    // Après 10 essais ratés, même le bon lien attend un quart d'heure.
+    let r = call(
+        &w.app,
+        "POST",
+        "/api/v1/join/check",
+        None,
+        false,
+        Some(json!({ "token": token })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        join(&w, &token, "mamie").await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[tokio::test]
+async fn session_cookie_is_secure_over_https() {
+    let mut config = Config::for_tests();
+    config.base_url = "https://voyage.exemple.fr".into();
+    let w = setup_with(config).await;
+    let r = call(
+        &w.app,
+        "POST",
+        "/api/v1/invitations",
+        Some(&w.author),
+        false,
+        Some(json!({})),
+    )
+    .await;
+    let url = r.body["url"].as_str().unwrap();
+    assert!(
+        url.starts_with("https://voyage.exemple.fr/join#vv_"),
+        "{url}"
+    );
+    let token = url.split('#').nth(1).unwrap();
+    let body = json!({"token": token, "username": "mamie", "display_name": "Mamie", "password": "les crêpes de mamie"});
+
+    // L'origine http://localhost n'est plus celle du site.
+    let r = call(
+        &w.app,
+        "POST",
+        "/api/v1/join",
+        None,
+        true,
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+
+    let req = Request::post("/api/v1/join")
+        .header(header::ORIGIN, "https://voyage.exemple.fr")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let res = w.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let cookie = res.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(cookie.contains("; Secure"), "{cookie}");
+    assert!(cookie.contains("HttpOnly"), "{cookie}");
+}
+
+#[tokio::test]
+async fn authors_comment_everywhere_and_deleting_a_post_removes_its_comments() {
+    let w = setup().await;
+    let url = format!("/api/v1/posts/{}/comments", w.private_post);
+    let r = call(
+        &w.app,
+        "POST",
+        &url,
+        Some(&w.author),
+        false,
+        Some(json!({"body": "Note pour plus tard"})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    let r = call(
+        &w.app,
+        "GET",
+        &format!("/api/public/posts/{}/comments", w.private_post),
+        None,
+        false,
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+
+    let r = call(
+        &w.app,
+        "DELETE",
+        &format!("/api/v1/posts/{}", w.private_post),
+        Some(&w.author),
+        false,
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM comments")
+        .fetch_one(&w.state.db)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+    let r = call(
+        &w.app,
+        "POST",
+        &url,
+        Some(&w.author),
+        false,
+        Some(json!({"body": "Trop tard"})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
 }
