@@ -28,6 +28,7 @@ import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import fr.johanbaskovec.voyage.notify.Notifier
+import fr.johanbaskovec.voyage.tracking.ActivityTracking
 import fr.johanbaskovec.voyage.ui.theme.VoyageTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -44,6 +45,12 @@ class MainActivity : ComponentActivity() {
     private val singlePermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
             vm.refreshPermissions()
+        }
+
+    private val activityPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            vm.refreshPermissions()
+            if (granted && vm.settings.value?.trackingEnabled == true) ActivityTracking.start(this)
         }
 
     /** Écran demandé par une notification touchée, en attente d'être ouvert. */
@@ -262,6 +269,7 @@ class MainActivity : ComponentActivity() {
                                         onRequestBackgroundLocation = ::requestBackgroundLocation,
                                         onRequestNotifications = ::requestNotifications,
                                         onRequestBatteryExemption = ::requestBatteryExemption,
+                                        onRequestActivity = ::requestActivity,
                                         onOpenAppSettings = ::openAppSettings,
                                         onOpenDevices = { screen = "devices" },
                                         onOpenPosts = { screen = "posts" },
@@ -291,6 +299,12 @@ class MainActivity : ComponentActivity() {
     private fun requestBackgroundLocation() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             singlePermission.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        }
+    }
+
+    private fun requestActivity() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            activityPermission.launch(Manifest.permission.ACTIVITY_RECOGNITION)
         }
     }
 

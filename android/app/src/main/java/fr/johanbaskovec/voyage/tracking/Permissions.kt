@@ -13,9 +13,12 @@ data class PermissionState(
     val backgroundLocation: Boolean,
     val notifications: Boolean,
     val ignoringBatteryOptimizations: Boolean,
+    /** Facultative : met le GPS en pause quand le téléphone ne bouge pas. */
+    val activityRecognition: Boolean = true,
 ) {
     val canTrack get() = fineLocation
-    val allGood get() = fineLocation && backgroundLocation && notifications && ignoringBatteryOptimizations
+    val allGood get() =
+        fineLocation && backgroundLocation && notifications && ignoringBatteryOptimizations && activityRecognition
 
     companion object {
         fun of(context: Context): PermissionState {
@@ -33,6 +36,9 @@ data class PermissionState(
                 notifications = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
                     granted(Manifest.permission.POST_NOTIFICATIONS),
                 ignoringBatteryOptimizations = power.isIgnoringBatteryOptimizations(context.packageName),
+                // Avant Android 10, l'autorisation est accordée à l'installation.
+                activityRecognition = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+                    granted(Manifest.permission.ACTIVITY_RECOGNITION),
             )
         }
     }

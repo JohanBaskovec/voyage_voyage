@@ -82,9 +82,29 @@ class DatabaseMigrationTest {
         room.close()
     }
 
+    @Test
+    fun version3To4KeepsPendingPointsWithoutActivity() {
+        helper.createDatabase(name, 3).use { db ->
+            db.execSQL(
+                "INSERT INTO points (clientId, recordedAt, lat, lon, accuracy, speed, synced) " +
+                    "VALUES ('pt1', 1000, 43.3, -0.37, 12.0, 1.5, 0)",
+            )
+        }
+        helper.runMigrationsAndValidate(name, 4, true, AppDatabase.MIGRATION_3_4).close()
+        val room = openWithRoom()
+        runBlocking {
+            val point = room.points().unsynced(10).single()
+            assertEquals(1.5f, point.speed)
+            assertNull(point.activity)
+            room.points().insert(point.copy(clientId = "pt2", recordedAt = 2000, activity = "still"))
+            assertEquals("still", room.points().last()!!.activity)
+        }
+        room.close()
+    }
+
     private fun openWithRoom(): AppDatabase =
         Room.databaseBuilder(ApplicationProvider.getApplicationContext(), AppDatabase::class.java, name)
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+            .addMigrations(*AppDatabase.MIGRATIONS)
             .allowMainThreadQueries()
             .build()
 }

@@ -46,6 +46,7 @@ class ApiClientContractTest {
             altitude = 420.0,
             speed = null,
             bearing = 90f,
+            activity = "still",
         )
         val first = api.uploadPoints(server, login.token, listOf(point))
         assertEquals(1, first.received)

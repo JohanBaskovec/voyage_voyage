@@ -62,6 +62,7 @@ private data class PointDto(
     val altitude: Double? = null,
     val speed: Float? = null,
     val bearing: Float? = null,
+    val activity: String? = null,
 )
 
 @Serializable
@@ -482,7 +483,7 @@ class ApiClient {
     suspend fun uploadPoints(server: String, token: String, points: List<PointEntity>): PointsResponse {
         val body = PointsRequest(
             points.map {
-                PointDto(it.clientId, it.recordedAt, it.lat, it.lon, it.accuracy, it.altitude, it.speed, it.bearing)
+                PointDto(it.clientId, it.recordedAt, it.lat, it.lon, it.accuracy, it.altitude, it.speed, it.bearing, it.activity)
             },
         )
         return json.decodeFromString(call(server, "points", token, json.encodeToString(body)))

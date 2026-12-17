@@ -43,6 +43,11 @@ class LocationService : LifecycleService() {
     private val fused by lazy { LocationServices.getFusedLocationProviderClient(this) }
     private val mutex = Mutex()
     private var mode: TrackingMode? = null
+    /** Le GPS est au ralenti parce que le téléphone ne bouge pas. */
+    private var paused = false
+    /** En pause, une position lointaine a contredit les capteurs (train). */
+    private var escaped = false
+    private var watchingMotion = false
     private var lastSaved: PointEntity? = null
     private var savedSinceSync = 0
 
@@ -79,23 +84,49 @@ class LocationService : LifecycleService() {
             }
             lastSaved = lastSaved ?: container.database.points().last()
             requestUpdates(settings.trackingMode)
+            ActivityTracking.start(this@LocationService)
+            watchMotion()
         }
         // Si Android tue le service, il le relancera dès que possible.
         return START_STICKY
     }
 
+    /** Chaque changement d'activité peut mettre le GPS en pause, ou le relancer. */
+    private fun watchMotion() {
+        if (watchingMotion) return
+        watchingMotion = true
+        lifecycleScope.launch {
+            MotionState.motion.collect {
+                escaped = false
+                mode?.let { current -> requestUpdates(current) }
+            }
+        }
+    }
+
     @SuppressLint("MissingPermission") // vérifiée dans onStartCommand
     private fun requestUpdates(newMode: TrackingMode) {
-        if (newMode == mode) return
+        val newPaused = MotionPolicy.shouldPause(MotionState.motion.value, escaped)
+        if (newMode == mode && newPaused == paused) return
         fused.removeLocationUpdates(callback)
-        val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, newMode.intervalMs)
-            .setMinUpdateIntervalMillis(newMode.intervalMs / 2)
-            .setMaxUpdateDelayMillis(newMode.maxUpdateDelayMs)
-            .setWaitForAccurateLocation(false)
-            .build()
+        val request = if (newPaused) {
+            // Wi-Fi et antennes plutôt que GPS : assez pour voir qu'on repart.
+            LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, MotionPolicy.PAUSED_INTERVAL_MS)
+                .setMinUpdateIntervalMillis(MotionPolicy.PAUSED_INTERVAL_MS / 2)
+                .setMaxUpdateDelayMillis(MotionPolicy.PAUSED_MAX_DELAY_MS)
+                .build()
+        } else {
+            LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, newMode.intervalMs)
+                .setMinUpdateIntervalMillis(newMode.intervalMs / 2)
+                .setMaxUpdateDelayMillis(newMode.maxUpdateDelayMs)
+                .setWaitForAccurateLocation(false)
+                .build()
+        }
         fused.requestLocationUpdates(request, callback, Looper.getMainLooper())
         mode = newMode
-        Log.i(TAG, "tracking started in mode $newMode")
+        paused = newPaused
+        MotionState.setGpsPaused(newPaused)
+        lastSaved?.let(::updateNotification)
+        Log.i(TAG, "tracking in mode $newMode, paused=$newPaused")
     }
 
     private suspend fun handle(location: Location) = mutex.withLock {
@@ -109,7 +140,13 @@ class LocationService : LifecycleService() {
             if (location.time <= last.recordedAt) return@withLock
             val distance = FloatArray(1)
             Location.distanceBetween(last.lat, last.lon, location.latitude, location.longitude, distance)
-            val moved = distance[0] >= currentMode.minDistanceM
+            if (MotionPolicy.escapes(paused, distance[0])) {
+                // Immobile d'après les capteurs, mais loin : on roule (train…).
+                Log.i(TAG, "moved ${distance[0]} m while still, resuming")
+                escaped = true
+                requestUpdates(currentMode)
+            }
+            val moved = distance[0] >= MotionPolicy.minDistance(currentMode, paused)
             val heartbeat = location.time - last.recordedAt >= currentMode.heartbeatMs
             if (!moved && !heartbeat) return@withLock
         }
@@ -123,6 +160,7 @@ class LocationService : LifecycleService() {
             altitude = if (location.hasAltitude()) location.altitude else null,
             speed = if (location.hasSpeed()) location.speed else null,
             bearing = if (location.hasBearing()) location.bearing else null,
+            activity = MotionState.motion.value?.wire,
         )
         container.database.points().insert(point)
         lastSaved = point
@@ -161,10 +199,11 @@ class LocationService : LifecycleService() {
         val text = lastPoint?.let {
             getString(R.string.notification_last_point, DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(it.recordedAt)))
         } ?: getString(R.string.notification_waiting)
+        val status = if (paused) getString(R.string.notification_paused, text) else text
         return NotificationCompat.Builder(this, VoyageApp.CHANNEL_TRACKING)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(getString(R.string.notification_title))
-            .setContentText(text)
+            .setContentText(status)
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -176,7 +215,10 @@ class LocationService : LifecycleService() {
 
     private fun stopTracking() {
         fused.removeLocationUpdates(callback)
+        ActivityTracking.stop(this)
         mode = null
+        paused = false
+        MotionState.setGpsPaused(false)
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
         // Envoie les derniers points dès que possible.
@@ -185,6 +227,7 @@ class LocationService : LifecycleService() {
 
     override fun onDestroy() {
         fused.removeLocationUpdates(callback)
+        MotionState.setGpsPaused(false)
         super.onDestroy()
     }
 

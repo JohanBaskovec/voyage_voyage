@@ -34,6 +34,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -42,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import fr.johanbaskovec.voyage.tracking.MotionState
 import fr.johanbaskovec.voyage.tracking.PermissionState
 import fr.johanbaskovec.voyage.tracking.TrackingMode
 import fr.johanbaskovec.voyage.ui.theme.StatNumber
@@ -65,6 +67,7 @@ class HomeActions(
     val onRequestBackgroundLocation: () -> Unit,
     val onRequestNotifications: () -> Unit,
     val onRequestBatteryExemption: () -> Unit,
+    val onRequestActivity: () -> Unit,
     val onOpenAppSettings: () -> Unit,
     val onOpenDevices: () -> Unit,
     val onOpenPosts: () -> Unit,
@@ -191,9 +194,11 @@ private fun TrackingCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Enregistrer le trajet", style = MaterialTheme.typography.titleLarge)
+                    val gpsPaused by MotionState.gpsPaused.collectAsStateWithLifecycle()
                     Text(
                         when {
                             !canTrack -> "Autorisez d'abord l'accès à la position."
+                            enabled && gpsPaused -> "Téléphone immobile : GPS au ralenti."
                             enabled -> "En cours, même écran éteint."
                             else -> "En pause."
                         },
@@ -422,6 +427,15 @@ private fun PermissionsCard(p: PermissionState, actions: HomeActions) {
                         "(surtout sur Samsung et Xiaomi).",
                     "Désactiver",
                     actions.onRequestBatteryExemption,
+                )
+            }
+            if (!p.activityRecognition) {
+                PermissionRow(
+                    "Activité physique (conseillé)",
+                    "Le GPS se met au ralenti quand le téléphone ne bouge pas : moins de batterie, " +
+                        "et plus de zigzags sur la carte quand vous êtes à l'intérieur.",
+                    "Autoriser",
+                    actions.onRequestActivity,
                 )
             }
             TextButton(onClick = actions.onOpenAppSettings) { Text("Ouvrir les réglages de l'appli") }

@@ -23,7 +23,13 @@ deploy/    Le serveur sur le VPS : mise en ligne, comptes, sauvegardes
 - Liste des appareils connectés, avec déconnexion à distance si un téléphone
   est perdu.
 - Aide pour les autorisations : position « Toujours », notifications,
-  exemption d'économie de batterie.
+  exemption d'économie de batterie, activité physique.
+- **Détection d'activité** (facultative, autorisation « Activité physique ») :
+  quand le téléphone est immobile, le GPS passe au ralenti (une position
+  Wi-Fi toutes les 5 minutes, sauts de moins de 300 m ignorés). Si une
+  position arrive à plus de 1 km pendant la pause (téléphone posé dans un
+  train), le rythme normal reprend. Chaque point est envoyé avec l'activité
+  (immobile, à pied, vélo, véhicule).
 
 **Serveur et site**
 - API pour l'appli : connexion, envoi des points (sans doublons), appareils.
@@ -33,8 +39,14 @@ deploy/    Le serveur sur le VPS : mise en ligne, comptes, sauvegardes
   OpenFreeMap), trajet coloré du départ à aujourd'hui, kilomètres, jours de
   route, dernière position connue.
 - **Délai de publication** (48 h par défaut, réglable depuis l'appli avec un curseur, de « immédiat » à une semaine), et **zones floues** jamais publiées.
-- Nettoyage du tracé : points imprécis, sauts GPS, bruit à l'arrêt,
-  simplification.
+- Nettoyage du tracé : points imprécis, sauts GPS, simplification, et
+  **bruit à l'arrêt** : à l'intérieur, le Wi-Fi place le téléphone jusqu'à
+  quelques centaines de mètres autour de sa vraie position. Un arrêt
+  (10 minutes dans 250 m, points qui sautent dans tous les sens) devient un
+  seul point, à sa position médiane ; les pics aller-retour sont retirés ; la
+  vitesse GPS et l'activité du téléphone servent d'arbitres (un point qui
+  roule vraiment n'est jamais retiré). Le filtre s'applique aussi aux points
+  déjà enregistrés : 30 h de bruit simulé passaient de ≈ 47 km à 0 m.
 - Sauvegarde quotidienne et cohérente de la base (`VACUUM INTO`).
 
 ## Étape 2 : les posts (fait)

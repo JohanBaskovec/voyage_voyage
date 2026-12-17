@@ -31,6 +31,8 @@ data class PointEntity(
     val speed: Float?,
     val bearing: Float?,
     val synced: Boolean = false,
+    /** Activité détectée par les capteurs (« still », « walking »…), si connue. */
+    val activity: String? = null,
 )
 
 @Dao
@@ -62,7 +64,7 @@ interface PointDao {
 
 @Database(
     entities = [PointEntity::class, PostEntity::class, PostPhotoEntity::class],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -72,8 +74,17 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         fun create(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "voyage.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(*MIGRATIONS)
                 .build()
+
+        val MIGRATIONS get() = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+
+        /** Version 4 : activité détectée avec chaque position. */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `points` ADD COLUMN `activity` TEXT")
+            }
+        }
 
         /** Version 3 : vidéos. */
         val MIGRATION_2_3 = object : Migration(2, 3) {
