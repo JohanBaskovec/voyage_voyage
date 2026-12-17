@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -57,6 +58,9 @@ class HomeActions(
     val onOpenAppSettings: () -> Unit,
     val onOpenDevices: () -> Unit,
     val onOpenPosts: () -> Unit,
+    val onOpenMessages: () -> Unit,
+    val onOpenComments: () -> Unit,
+    val onOpenGuests: () -> Unit,
     val onNewPost: () -> Unit,
     val onOpenSite: () -> Unit,
     val onLogout: () -> Unit,
@@ -67,6 +71,7 @@ fun HomeScreen(
     state: HomeState,
     permissions: PermissionState,
     publication: PublicationState,
+    inbox: InboxState,
     actions: HomeActions,
     modifier: Modifier = Modifier,
 ) {
@@ -104,6 +109,8 @@ fun HomeScreen(
             Button(onClick = actions.onNewPost, modifier = Modifier.weight(1f)) { Text("Écrire un post") }
             FilledTonalButton(onClick = actions.onOpenPosts, modifier = Modifier.weight(1f)) { Text("Nos posts") }
         }
+
+        ProchesCard(inbox, actions)
 
         TrackingCard(
             enabled = s.trackingEnabled,
@@ -196,6 +203,35 @@ private fun TrackingCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+}
+
+/** Messages, commentaires et invités, avec ce qui est nouveau. */
+@Composable
+private fun ProchesCard(inbox: InboxState, actions: HomeActions) {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+        Column(Modifier.padding(vertical = 6.dp)) {
+            Text(
+                "Nos proches",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 2.dp),
+            )
+            ProchesRow("Messages", inbox.unreadMessages, "non lu", "non lus", actions.onOpenMessages)
+            ProchesRow("Commentaires", inbox.newComments, "nouveau", "nouveaux", actions.onOpenComments)
+            ProchesRow("Invitations et comptes", 0, "", "", actions.onOpenGuests)
+        }
+    }
+}
+
+@Composable
+private fun ProchesRow(label: String, count: Int, one: String, many: String, onClick: () -> Unit) {
+    TextButton(onClick = onClick, modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+        Text(label, modifier = Modifier.weight(1f))
+        if (count > 0) {
+            Badge(containerColor = MaterialTheme.colorScheme.tertiary) {
+                Text("$count " + if (count > 1) many else one, modifier = Modifier.padding(horizontal = 4.dp))
+            }
         }
     }
 }

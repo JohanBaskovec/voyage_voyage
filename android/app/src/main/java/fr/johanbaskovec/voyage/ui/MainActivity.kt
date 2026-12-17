@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -31,6 +32,7 @@ import fr.johanbaskovec.voyage.ui.theme.VoyageTheme
 class MainActivity : ComponentActivity() {
     private val vm: MainViewModel by viewModels()
     private val postsVm: PostsViewModel by viewModels()
+    private val socialVm: SocialViewModel by viewModels()
 
     private val locationPermission =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -49,8 +51,10 @@ class MainActivity : ComponentActivity() {
             VoyageTheme {
                 val settings by vm.settings.collectAsStateWithLifecycle()
                 val permissions by vm.permissions.collectAsStateWithLifecycle()
-                // Écran affiché : home, devices, posts ou editor.
+                // Écran affiché : home, devices, posts, editor, guests, threads, thread ou comments.
                 var screen by rememberSaveable { mutableStateOf("home") }
+                // Conversation ouverte (écran thread).
+                var visitorId by rememberSaveable { mutableLongStateOf(0L) }
                 // Post ouvert dans l'éditeur (null : nouveau post).
                 var editing by rememberSaveable { mutableStateOf<String?>(null) }
                 fun openEditor(clientId: String?) {
@@ -100,6 +104,67 @@ class MainActivity : ComponentActivity() {
                                     onBack = { screen = "home" },
                                 )
                             }
+                            screen == "guests" -> {
+                                val guests by socialVm.guests.collectAsStateWithLifecycle()
+                                BackHandler { screen = "home" }
+                                GuestsScreen(
+                                    state = guests,
+                                    actions = GuestsActions(
+                                        onLoad = socialVm::loadGuests,
+                                        onInvite = socialVm::createInvitation,
+                                        onRevokeInvitation = socialVm::revokeInvitation,
+                                        onPasswordLink = socialVm::passwordLink,
+                                        onSetBlocked = socialVm::setBlocked,
+                                        onDismissLink = socialVm::dismissLink,
+                                        onBack = { screen = "home" },
+                                    ),
+                                )
+                            }
+                            screen == "threads" -> {
+                                val threads by socialVm.threads.collectAsStateWithLifecycle()
+                                BackHandler { screen = "home" }
+                                ThreadsScreen(
+                                    state = threads,
+                                    onLoad = socialVm::loadThreads,
+                                    onOpen = {
+                                        visitorId = it
+                                        socialVm.openThread(it)
+                                        screen = "thread"
+                                    },
+                                    onBack = { screen = "home" },
+                                )
+                            }
+                            screen == "thread" -> {
+                                val thread by socialVm.thread.collectAsStateWithLifecycle()
+                                BackHandler { screen = "threads" }
+                                // Après une mort du processus, la conversation est rechargée.
+                                LaunchedEffect(visitorId) {
+                                    if (socialVm.thread.value?.visitorId != visitorId) socialVm.openThread(visitorId)
+                                }
+                                thread?.let {
+                                    ThreadScreen(
+                                        state = it,
+                                        onReply = socialVm::reply,
+                                        onBack = { screen = "threads" },
+                                    )
+                                }
+                            }
+                            screen == "comments" -> {
+                                val comments by socialVm.comments.collectAsStateWithLifecycle()
+                                BackHandler { screen = "home" }
+                                CommentsScreen(
+                                    state = comments,
+                                    myName = s.displayName ?: s.username,
+                                    actions = CommentsActions(
+                                        onLoad = socialVm::loadComments,
+                                        onReply = socialVm::replyToComment,
+                                        onDelete = socialVm::deleteComment,
+                                        onOpenOnSite = { openUrl(s.serverUrl.trimEnd('/') + "/fr/p/" + it) },
+                                        onDismissError = socialVm::dismissCommentError,
+                                        onBack = { screen = "home" },
+                                    ),
+                                )
+                            }
                             screen == "editor" -> {
                                 val editor by postsVm.editor.collectAsStateWithLifecycle()
                                 val posts by postsVm.posts.collectAsStateWithLifecycle()
@@ -135,15 +200,19 @@ class MainActivity : ComponentActivity() {
                             else -> {
                                 val home by vm.home.collectAsStateWithLifecycle()
                                 val publication by vm.publication.collectAsStateWithLifecycle()
-                                // Recharge le délai à chaque retour : l'autre auteur a pu le changer.
+                                val inbox by socialVm.inbox.collectAsStateWithLifecycle()
+                                // Recharge le délai et les nouveautés à chaque retour : l'autre
+                                // auteur a pu changer le délai, des proches ont pu écrire.
                                 LifecycleResumeEffect(Unit) {
                                     vm.loadPublication()
+                                    socialVm.loadInbox()
                                     onPauseOrDispose { }
                                 }
                                 HomeScreen(
                                     state = home,
                                     permissions = permissions,
                                     publication = publication,
+                                    inbox = inbox,
                                     actions = HomeActions(
                                         onTrackingChange = vm::setTracking,
                                         onModeChange = vm::setMode,
@@ -156,6 +225,9 @@ class MainActivity : ComponentActivity() {
                                         onOpenAppSettings = ::openAppSettings,
                                         onOpenDevices = { screen = "devices" },
                                         onOpenPosts = { screen = "posts" },
+                                        onOpenMessages = { screen = "threads" },
+                                        onOpenComments = { screen = "comments" },
+                                        onOpenGuests = { screen = "guests" },
                                         onNewPost = { openEditor(null) },
                                         onOpenSite = { openUrl(s.serverUrl) },
                                         onLogout = vm::logout,

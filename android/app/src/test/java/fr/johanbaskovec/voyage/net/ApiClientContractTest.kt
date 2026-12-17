@@ -7,6 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
 import org.junit.Test
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.util.UUID
@@ -126,5 +127,71 @@ class ApiClientContractTest {
             assertEquals(401, e.status)
             assertEquals("unauthorized", e.message)
         }
+    }
+
+    /** Invitation → compte invité (côté site) → commentaire et message → réponses depuis l'appli. */
+    @Test
+    fun guestsCommentsAndMessages() = runBlocking {
+        assumeTrue("VOYAGE_TEST_SERVER not set", server != null)
+        val server = server!!
+        val api = ApiClient()
+        val token = api.login(server, user, password, "contract-test").token
+        val http = okhttp3.OkHttpClient()
+        val jsonType = "application/json".toMediaType()
+        fun web(path: String, body: String, cookie: String? = null): okhttp3.Response {
+            val b = okhttp3.Request.Builder().url(server + path)
+                .header("Origin", server)
+                .post(body.toRequestBody(jsonType))
+            if (cookie != null) b.header("Cookie", cookie)
+            return http.newCall(b.build()).execute()
+        }
+
+        val link = api.createInvitation(server, token, "Contrat")
+        val invite = link.url.substringAfter('#')
+        assertTrue(link.url.contains("/join#vv_"))
+        assertTrue(api.invitations(server, token).any { it.id == link.id && it.status == "pending" })
+
+        val name = "contrat" + UUID.randomUUID().toString().take(8)
+        val cookie = web(
+            "/api/v1/join",
+            """{"token":"$invite","username":"$name","display_name":"Contrat","password":"un mot de passe de test"}""",
+        ).use { res ->
+            assertEquals(200, res.code)
+            res.header("Set-Cookie")!!.substringBefore(';')
+        }
+
+        val postId = http.newCall(okhttp3.Request.Builder().url("$server/api/public/posts").build()).execute()
+            .use { Regex("\"id\":(\\d+)").find(it.body.string())!!.groupValues[1].toLong() }
+        web("/api/v1/posts/$postId/comments", """{"body":"Coucou"}""", cookie).use { assertEquals(201, it.code) }
+        web("/api/v1/messages", """{"body":"Bon voyage"}""", cookie).use { assertEquals(201, it.code) }
+
+        val inbox = api.inbox(server, token, 0)
+        assertTrue(inbox.unreadMessages >= 1 && inbox.newComments >= 1)
+        val comment = api.recentComments(server, token).first { it.author == "Contrat" }
+        assertEquals(postId, comment.postId)
+        val reply = api.postComment(server, token, postId, "Merci !")
+        assertTrue(reply.isAuthor)
+        api.deleteComment(server, token, reply.id)
+        api.deleteComment(server, token, comment.id)
+
+        val thread = api.threads(server, token).first { it.username == name }
+        assertEquals(1, thread.unread)
+        val detail = api.thread(server, token, thread.visitorId)
+        assertEquals("Bon voyage", detail.messages.single().body)
+        val after = api.reply(server, token, thread.visitorId, "Merci, à bientôt")
+        assertEquals(2, after.messages.size)
+        assertTrue(!after.messages.last().fromVisitor)
+
+        val visitor = api.visitors(server, token).first { it.username == name }
+        assertEquals("Contrat", visitor.invitedAs)
+        assertTrue(api.passwordLink(server, token, visitor.id).url.contains("/join#vv_"))
+        api.setBlocked(server, token, visitor.id, true)
+        assertTrue(api.visitors(server, token).first { it.id == visitor.id }.disabledAt != null)
+        api.setBlocked(server, token, visitor.id, false)
+
+        val unused = api.createInvitation(server, token, "")
+        api.revokeInvitation(server, token, unused.id)
+        assertEquals("revoked", api.invitations(server, token).first { it.id == unused.id }.status)
+        api.logout(server, token)
     }
 }

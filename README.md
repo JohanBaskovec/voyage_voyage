@@ -69,6 +69,29 @@ deploy/    Fichiers d'installation sur le VPS (Caddy, systemd)
 - Vidéos longues : sur YouTube. Un lien YouTube seul sur sa ligne devient un
   lecteur, chargé seulement quand on appuie dessus (youtube-nocookie.com).
 
+## Étape 4 : vos proches (fait)
+
+- **Invitations** : dans l'appli, *Nos proches → Invitations et comptes →
+  Inviter quelqu'un* crée un lien à usage unique (valable 30 jours), à
+  envoyer par SMS ou messagerie. La personne choisit son nom, son identifiant
+  et son mot de passe. Pas d'e-mail.
+- **Mot de passe oublié** : depuis la même page, « Lien mot de passe » crée un
+  lien (7 jours) pour en choisir un nouveau. Toutes ses sessions sont fermées.
+- **Bloquer** un compte : déconnecté partout, ne peut plus se connecter, ses
+  commentaires disparaissent du site. Réversible, rien n'est supprimé.
+- **Commentaires** : sous chaque post publié, visibles par tous, écrits par
+  vos invités. Dans l'appli, *Commentaires* montre les derniers, avec ceux
+  qui sont nouveaux ; vous pouvez y répondre ou en supprimer.
+- **Messages** : privés, entre un invité et vous deux (*Nous écrire* sur le
+  site, *Messages* dans l'appli). Vous les lisez et y répondez tous les deux.
+- Sur le site, chaque invité a une page *Mon compte* (nom affiché, mot de
+  passe, déconnexion, suppression du compte avec ses commentaires et
+  messages).
+- Sécurité : la session du site est un cookie `HttpOnly`, chaque requête qui
+  modifie quelque chose doit venir du site lui-même (contrôle de l'origine),
+  le jeton d'un lien d'invitation est dans le `#` de l'URL (jamais envoyé
+  dans les journaux du serveur) et seule son empreinte est stockée.
+
 ## Installer le serveur
 
 Le serveur se déploie automatiquement sur le VPS via GitHub Actions. Pour
@@ -146,5 +169,4 @@ installée à côté de la vraie et accepte un serveur en HTTP simple.
 
 ## Prochaines étapes
 
-4. Invitations, commentaires et messages.
 5. Finitions : statistiques, carte des départements, notifications.

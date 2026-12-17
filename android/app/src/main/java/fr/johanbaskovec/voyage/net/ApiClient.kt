@@ -143,6 +143,108 @@ data class PostInDto(
     val photos: List<PhotoRefDto>,
 )
 
+// ---------------------------------------------------------------------------
+// Invités, commentaires, messages (étape 4)
+
+@Serializable
+data class InboxDto(
+    @SerialName("unread_messages") val unreadMessages: Int = 0,
+    @SerialName("new_comments") val newComments: Int = 0,
+    @SerialName("latest_comment_id") val latestCommentId: Long = 0,
+)
+
+@Serializable
+data class CommentDto(
+    val id: Long,
+    @SerialName("post_id") val postId: Long,
+    @SerialName("user_id") val userId: Long,
+    val author: String,
+    @SerialName("is_author") val isAuthor: Boolean = false,
+    val body: String,
+    @SerialName("created_at") val createdAt: Long,
+    @SerialName("post_title") val postTitle: String = "",
+    @SerialName("author_blocked") val authorBlocked: Boolean = false,
+)
+
+@Serializable
+private data class CommentsResponse(val comments: List<CommentDto>)
+
+@Serializable
+private data class TextRequest(val body: String)
+
+@Serializable
+data class ThreadDto(
+    @SerialName("visitor_id") val visitorId: Long,
+    val username: String,
+    @SerialName("display_name") val displayName: String,
+    val blocked: Boolean = false,
+    @SerialName("last_body") val lastBody: String,
+    @SerialName("last_at") val lastAt: Long,
+    @SerialName("last_from_visitor") val lastFromVisitor: Boolean,
+    val unread: Int = 0,
+)
+
+@Serializable
+private data class ThreadsResponse(val threads: List<ThreadDto>)
+
+@Serializable
+data class VisitorRefDto(
+    val id: Long,
+    val username: String,
+    @SerialName("display_name") val displayName: String,
+    val blocked: Boolean = false,
+)
+
+@Serializable
+data class MessageDto(
+    val id: Long,
+    val sender: String,
+    @SerialName("from_visitor") val fromVisitor: Boolean,
+    val body: String,
+    @SerialName("created_at") val createdAt: Long,
+    @SerialName("read_at") val readAt: Long? = null,
+)
+
+@Serializable
+data class ThreadDetailDto(val visitor: VisitorRefDto, val messages: List<MessageDto>)
+
+@Serializable
+data class InvitationDto(
+    val id: Long,
+    val note: String = "",
+    @SerialName("created_by") val createdBy: String,
+    @SerialName("created_at") val createdAt: Long,
+    @SerialName("expires_at") val expiresAt: Long,
+    @SerialName("used_at") val usedAt: Long? = null,
+    @SerialName("used_by") val usedBy: String? = null,
+    val status: String,
+)
+
+@Serializable
+private data class InvitationsResponse(val invitations: List<InvitationDto>)
+
+@Serializable
+private data class InviteRequest(val note: String)
+
+@Serializable
+data class LinkDto(val id: Long, val url: String, @SerialName("expires_at") val expiresAt: Long)
+
+@Serializable
+data class VisitorDto(
+    val id: Long,
+    val username: String,
+    @SerialName("display_name") val displayName: String,
+    @SerialName("created_at") val createdAt: Long,
+    @SerialName("disabled_at") val disabledAt: Long? = null,
+    @SerialName("last_seen_at") val lastSeenAt: Long? = null,
+    @SerialName("comment_count") val commentCount: Int = 0,
+    @SerialName("message_count") val messageCount: Int = 0,
+    @SerialName("invited_as") val invitedAs: String? = null,
+)
+
+@Serializable
+private data class VisitorsResponse(val visitors: List<VisitorDto>)
+
 /** Erreur renvoyée par le serveur. */
 class ApiException(val status: Int, message: String) : IOException(message) {
     val isUnauthorized get() = status == 401
@@ -249,6 +351,52 @@ class ApiClient {
 
     suspend fun deletePost(server: String, token: String, id: Long) {
         call(server, "posts/$id", token, null, "DELETE")
+    }
+
+    // --- Invités, commentaires, messages ---
+
+    suspend fun inbox(server: String, token: String, commentsAfter: Long): InboxDto =
+        json.decodeFromString(call(server, "inbox?comments_after=$commentsAfter", token, null))
+
+    suspend fun recentComments(server: String, token: String): List<CommentDto> =
+        json.decodeFromString<CommentsResponse>(call(server, "comments?limit=200", token, null)).comments
+
+    suspend fun postComment(server: String, token: String, postId: Long, body: String): CommentDto =
+        json.decodeFromString(call(server, "posts/$postId/comments", token, json.encodeToString(TextRequest(body))))
+
+    suspend fun deleteComment(server: String, token: String, id: Long) {
+        call(server, "comments/$id", token, null, "DELETE")
+    }
+
+    suspend fun threads(server: String, token: String): List<ThreadDto> =
+        json.decodeFromString<ThreadsResponse>(call(server, "messages/threads", token, null)).threads
+
+    suspend fun thread(server: String, token: String, visitorId: Long): ThreadDetailDto =
+        json.decodeFromString(call(server, "messages/threads/$visitorId", token, null))
+
+    suspend fun reply(server: String, token: String, visitorId: Long, body: String): ThreadDetailDto =
+        json.decodeFromString(
+            call(server, "messages/threads/$visitorId", token, json.encodeToString(TextRequest(body))),
+        )
+
+    suspend fun invitations(server: String, token: String): List<InvitationDto> =
+        json.decodeFromString<InvitationsResponse>(call(server, "invitations", token, null)).invitations
+
+    suspend fun createInvitation(server: String, token: String, note: String): LinkDto =
+        json.decodeFromString(call(server, "invitations", token, json.encodeToString(InviteRequest(note))))
+
+    suspend fun revokeInvitation(server: String, token: String, id: Long) {
+        call(server, "invitations/$id", token, null, "DELETE")
+    }
+
+    suspend fun visitors(server: String, token: String): List<VisitorDto> =
+        json.decodeFromString<VisitorsResponse>(call(server, "visitors", token, null)).visitors
+
+    suspend fun passwordLink(server: String, token: String, visitorId: Long): LinkDto =
+        json.decodeFromString(call(server, "visitors/$visitorId/reset-link", token, "{}"))
+
+    suspend fun setBlocked(server: String, token: String, visitorId: Long, blocked: Boolean) {
+        call(server, "visitors/$visitorId/" + if (blocked) "block" else "unblock", token, "{}")
     }
 
     suspend fun uploadPoints(server: String, token: String, points: List<PointEntity>): PointsResponse {

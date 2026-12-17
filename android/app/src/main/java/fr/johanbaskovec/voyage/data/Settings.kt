@@ -26,6 +26,8 @@ data class AppSettings(
     val lastSyncError: String? = null,
     /** Vrai quand le serveur a refusé le jeton (appareil révoqué...). */
     val needsLogin: Boolean = false,
+    /** Dernier commentaire vu dans l'écran Commentaires (pour compter les nouveaux). */
+    val lastSeenCommentId: Long = 0,
 )
 
 /** Réglages non secrets de l'appli (le jeton est dans [TokenStore]). */
@@ -39,6 +41,7 @@ class SettingsRepository(private val context: Context) {
         val lastSyncAt = longPreferencesKey("last_sync_at")
         val lastSyncError = stringPreferencesKey("last_sync_error")
         val needsLogin = booleanPreferencesKey("needs_login")
+        val lastSeenCommentId = longPreferencesKey("last_seen_comment_id")
     }
 
     val settings: Flow<AppSettings> = context.dataStore.data.map { it.toSettings() }
@@ -56,6 +59,7 @@ class SettingsRepository(private val context: Context) {
         lastSyncAt = this[Keys.lastSyncAt],
         lastSyncError = this[Keys.lastSyncError],
         needsLogin = this[Keys.needsLogin] ?: false,
+        lastSeenCommentId = this[Keys.lastSeenCommentId] ?: 0,
     )
 
     suspend fun setLoggedIn(serverUrl: String, username: String, displayName: String) {
@@ -75,6 +79,10 @@ class SettingsRepository(private val context: Context) {
             it[Keys.trackingEnabled] = false
             it[Keys.needsLogin] = false
         }
+    }
+
+    suspend fun setLastSeenCommentId(id: Long) {
+        context.dataStore.edit { it[Keys.lastSeenCommentId] = maxOf(id, it[Keys.lastSeenCommentId] ?: 0) }
     }
 
     suspend fun setNeedsLogin() {
