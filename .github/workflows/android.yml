@@ -1,10 +1,13 @@
 name: Android
 
 on:
+  # Aussi quand le serveur change : les tests de l'appli tournent contre lui.
   push:
-    paths: ["android/**", ".github/workflows/android.yml"]
+    paths: ["android/**", ".github/workflows/android.yml",
+            "backend/src/**", "backend/migrations/**", "backend/Cargo.*", "e2e/start-server.sh"]
   pull_request:
-    paths: ["android/**", ".github/workflows/android.yml"]
+    paths: ["android/**", ".github/workflows/android.yml",
+            "backend/src/**", "backend/migrations/**", "backend/Cargo.*", "e2e/start-server.sh"]
   workflow_dispatch:
 
 jobs:
@@ -20,6 +23,25 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@v4
+
+      # Serveur de test (base vierge) : les tests de l'appli vérifient qu'elle
+      # et le serveur se comprennent, et la synchronisation des posts.
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend
+      - name: Serveur de test
+        working-directory: backend
+        run: |
+          cargo build
+          nohup bash ../e2e/start-server.sh > "$RUNNER_TEMP/server.log" 2>&1 &
+          for i in $(seq 1 30); do
+            curl -fs http://127.0.0.1:8099/healthz && exit 0
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/server.log"
+          exit 1
 
       # La clé de signature est stockée dans les secrets du dépôt (voir README).
       # Toujours la même clé, sinon Android refuse d'installer les mises à jour.
@@ -37,6 +59,10 @@ jobs:
           VOYAGE_KEYSTORE_PASSWORD: ${{ secrets.VOYAGE_KEYSTORE_PASSWORD }}
           VOYAGE_KEY_ALIAS: ${{ secrets.VOYAGE_KEY_ALIAS }}
           VOYAGE_KEY_PASSWORD: ${{ secrets.VOYAGE_KEY_PASSWORD }}
+          VOYAGE_TEST_SERVER: http://127.0.0.1:8099
+          VOYAGE_TEST_USER: johan
+          # Compte du serveur de test jetable (e2e/start-server.sh), pas un secret.
+          VOYAGE_TEST_PASSWORD: un mot de passe solide
         run: |
           if [ -n "$VOYAGE_KEYSTORE_FILE" ]; then
             ./gradlew lintDebug testDebugUnitTest assembleRelease
@@ -44,6 +70,13 @@ jobs:
             echo "::warning::Pas de clé de signature configurée : seul l'APK de debug est produit."
             ./gradlew lintDebug testDebugUnitTest assembleDebug
           fi
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: rapport-tests-appli
+          path: android/app/build/reports/tests
+          retention-days: 14
 
       - uses: actions/upload-artifact@v4
         with:

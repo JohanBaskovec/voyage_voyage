@@ -64,6 +64,8 @@ android {
     }
 
     testOptions {
+        // Robolectric (Android simulé sur la JVM) a besoin des ressources et des assets.
+        unitTests.isIncludeAndroidResources = true
         unitTests.all { test ->
             // Test de contrat contre un vrai serveur (voir ApiClientContractTest).
             listOf("VOYAGE_TEST_SERVER", "VOYAGE_TEST_USER", "VOYAGE_TEST_PASSWORD").forEach { name ->
@@ -71,6 +73,10 @@ android {
             }
         }
     }
+
+    // Schémas de la base, lus par MigrationTestHelper dans les tests
+    // Robolectric (qui ne voit que les assets de l'appli : version debug seulement).
+    sourceSets.getByName("debug").assets.srcDir("$projectDir/schemas")
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -111,4 +117,11 @@ dependencies {
     implementation(libs.media3.common)
     debugImplementation(libs.androidx.compose.ui.tooling)
     testImplementation(libs.junit)
+    testImplementation(libs.robolectric) {
+        // Bibliothèque native de 40 Mo, limitée par Maven Central : les tests
+        // utilisent le SQLite « legacy » de Robolectric (robolectric.properties).
+        exclude(group = "org.robolectric", module = "nativeruntime-dist-compat")
+    }
+    testImplementation(libs.androidx.test.core)
+    testImplementation(libs.androidx.room.testing)
 }

@@ -5,6 +5,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Assert.assertFalse
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import okhttp3.MediaType.Companion.toMediaType
@@ -26,6 +27,8 @@ class ApiClientContractTest {
 
     @Test
     fun loginUploadDevicesLogout() = runBlocking {
+        // En CI le serveur de test est toujours lancé : ne pas sauter le test en silence.
+        assertFalse("VOYAGE_TEST_SERVER missing in CI", server == null && System.getenv("CI") != null)
         assumeTrue("VOYAGE_TEST_SERVER not set", server != null)
         val server = server!!
         val api = ApiClient()
@@ -132,6 +135,8 @@ class ApiClientContractTest {
     /** Invitation → compte invité (côté site) → commentaire et message → réponses depuis l'appli. */
     @Test
     fun guestsCommentsAndMessages() = runBlocking {
+        // En CI le serveur de test est toujours lancé : ne pas sauter le test en silence.
+        assertFalse("VOYAGE_TEST_SERVER missing in CI", server == null && System.getenv("CI") != null)
         assumeTrue("VOYAGE_TEST_SERVER not set", server != null)
         val server = server!!
         val api = ApiClient()
@@ -160,8 +165,11 @@ class ApiClientContractTest {
             res.header("Set-Cookie")!!.substringBefore(';')
         }
 
-        val postId = http.newCall(okhttp3.Request.Builder().url("$server/api/public/posts").build()).execute()
-            .use { Regex("\"id\":(\\d+)").find(it.body.string())!!.groupValues[1].toLong() }
+        // Un post publié tout de suite, à commenter.
+        val postId = api.savePost(
+            server, token,
+            PostInDto(UUID.randomUUID().toString(), "Contrat", "", 45.0, 3.0, System.currentTimeMillis(), true, emptyList()),
+        ).id
         web("/api/v1/posts/$postId/comments", """{"body":"Coucou"}""", cookie).use { assertEquals(201, it.code) }
         web("/api/v1/messages", """{"body":"Bon voyage"}""", cookie).use { assertEquals(201, it.code) }
 
@@ -173,6 +181,7 @@ class ApiClientContractTest {
         assertTrue(reply.isAuthor)
         api.deleteComment(server, token, reply.id)
         api.deleteComment(server, token, comment.id)
+        api.deletePost(server, token, postId)
 
         val thread = api.threads(server, token).first { it.username == name }
         assertEquals(1, thread.unread)

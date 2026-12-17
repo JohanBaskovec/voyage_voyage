@@ -152,17 +152,34 @@ cargo run -- user add johan --display-name Johan   # crée ./data/voyage.sqlite
 cargo run -- serve                                  # http://127.0.0.1:8080
 ```
 
+Les tests du site (Playwright, dans un vrai Chromium) lancent eux-mêmes un
+serveur vierge sur le port 8099 (`e2e/start-server.sh`, deux comptes
+`johan` et `lea`, mot de passe « un mot de passe solide ») :
+
 ```bash
+cd backend && cargo build && cd ../e2e
+npm ci
+npx playwright test
+```
+
+Les tests de l'appli tournent sur l'ordinateur (Robolectric). La migration
+de la base, les réglages et la synchronisation des posts sont testés ; ceux
+qui parlent au serveur (`ApiClientContractTest`, `PostSyncTest`) ont besoin
+d'un serveur de test et sont ignorés sinon :
+
+```bash
+bash e2e/start-server.sh &
 cd android
-./gradlew assembleDebug lintDebug
+VOYAGE_TEST_SERVER=http://127.0.0.1:8099 VOYAGE_TEST_USER=johan \
+  VOYAGE_TEST_PASSWORD='un mot de passe solide' ./gradlew lintDebug testDebugUnitTest
 ```
 
-Le test `ApiClientContractTest` vérifie que l'appli et le serveur se
-comprennent. Il tourne contre un vrai serveur :
+La CI fait tout ça à chaque push : un test qui échoue bloque le déploiement
+du serveur, et le rapport est joint au run (`rapport-tests-site`,
+`rapport-tests-appli`).
 
-```bash
-VOYAGE_TEST_SERVER=http://127.0.0.1:8080 VOYAGE_TEST_USER=johan VOYAGE_TEST_PASSWORD='...' ./gradlew testDebugUnitTest
-```
+Pour créer un compte sans saisie interactive :
+`echo '<mot de passe>' | voyage user add <nom> --password-stdin`.
 
 La version de debug de l'appli (`fr.johanbaskovec.voyage.debug`) peut être
 installée à côté de la vraie et accepte un serveur en HTTP simple.

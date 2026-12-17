@@ -2,8 +2,11 @@ package fr.johanbaskovec.voyage.sync
 
 import android.util.Log
 import fr.johanbaskovec.voyage.AppContainer
+import fr.johanbaskovec.voyage.data.AppDatabase
+import fr.johanbaskovec.voyage.data.PostDao
 import fr.johanbaskovec.voyage.data.PostEntity
 import fr.johanbaskovec.voyage.data.PostPhotoEntity
+import fr.johanbaskovec.voyage.net.ApiClient
 import fr.johanbaskovec.voyage.net.ApiException
 import fr.johanbaskovec.voyage.net.PhotoRefDto
 import fr.johanbaskovec.voyage.net.PostDto
@@ -22,18 +25,20 @@ object PostSync {
     private const val TAG = "PostSync"
     private const val KEEP_LOCAL_MS = 14L * 24 * 3600 * 1000
 
-    suspend fun run(c: AppContainer, server: String, token: String) {
-        val dao = c.database.posts()
+    suspend fun run(c: AppContainer, server: String, token: String) = run(c.database, c.api, server, token)
+
+    suspend fun run(database: AppDatabase, api: ApiClient, server: String, token: String) {
+        val dao = database.posts()
 
         for (post in dao.deletedPending()) {
             post.serverId?.let { id ->
                 try {
-                    c.api.deletePost(server, token, id)
+                    api.deletePost(server, token, id)
                 } catch (e: ApiException) {
                     if (e.status != 404) throw e
                 }
             }
-            removeLocally(c, post.clientId)
+            removeLocally(dao, post.clientId)
         }
 
         for (item in dao.dirty()) {
@@ -46,16 +51,16 @@ object PostSync {
                         val dto = if (photo.isVideo) {
                             val video = photo.videoPath
                                 ?: throw IllegalStateException("video ${photo.clientId} has no file")
-                            c.api.uploadVideo(server, token, photo.clientId, File(video), File(path), photo.durationMs)
+                            api.uploadVideo(server, token, photo.clientId, File(video), File(path), photo.durationMs)
                         } else {
-                            c.api.uploadPhoto(server, token, photo.clientId, File(path))
+                            api.uploadPhoto(server, token, photo.clientId, File(path))
                         }
                         dao.setPhotoUploaded(photo.clientId, dto.id, dto.url, dto.thumbUrl, dto.videoUrl)
                         dto.id
                     }
                     PhotoRefDto(id, photo.caption)
                 }
-                val saved = c.api.savePost(
+                val saved = api.savePost(
                     server,
                     token,
                     PostInDto(
@@ -84,7 +89,7 @@ object PostSync {
             }
         }
 
-        pull(c, c.api.posts(server, token))
+        pull(dao, api.posts(server, token))
 
         // Les photos et vidéos envoyées depuis deux semaines sont relues depuis le serveur.
         for (photo in dao.oldLocalPhotos(System.currentTimeMillis() - KEEP_LOCAL_MS)) {
@@ -93,8 +98,7 @@ object PostSync {
         }
     }
 
-    private suspend fun pull(c: AppContainer, remote: List<PostDto>) {
-        val dao = c.database.posts()
+    private suspend fun pull(dao: PostDao, remote: List<PostDto>) {
         val local = dao.all().associateBy { it.clientId }
         for (r in remote) {
             val l = local[r.clientId]
@@ -145,11 +149,10 @@ object PostSync {
         val remoteIds = remote.mapTo(HashSet()) { it.clientId }
         local.values
             .filter { it.serverId != null && !it.dirty && !it.deleted && it.clientId !in remoteIds }
-            .forEach { removeLocally(c, it.clientId) }
+            .forEach { removeLocally(dao, it.clientId) }
     }
 
-    private suspend fun removeLocally(c: AppContainer, clientId: String) {
-        val dao = c.database.posts()
+    private suspend fun removeLocally(dao: PostDao, clientId: String) {
         dao.photosOf(clientId).forEach { it.deleteFiles() }
         dao.deletePhotosOf(clientId)
         dao.delete(clientId)
