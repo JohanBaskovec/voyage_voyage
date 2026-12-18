@@ -95,7 +95,8 @@ class MainActivity : ComponentActivity() {
                 // Post ouvert dans l'éditeur (null : nouveau post).
                 var editing by rememberSaveable { mutableStateOf<String?>(null) }
                 // Notification touchée pendant la rédaction d'un post modifié.
-                var pendingNotification by remember { mutableStateOf<Intent?>(null) }
+                var pendingNotifScreen by rememberSaveable { mutableStateOf<String?>(null) }
+                var pendingNotifVisitor by rememberSaveable { mutableLongStateOf(0L) }
 
                 fun openEditor(clientId: String?) {
                     editing = clientId
@@ -103,10 +104,10 @@ class MainActivity : ComponentActivity() {
                     screen = "editor"
                 }
 
-                fun applyNotification(i: Intent) {
-                    when (i.getStringExtra(Notifier.EXTRA_SCREEN)) {
+                fun applyNotificationTarget(target: String?, visitor: Long) {
+                    when (target) {
                         "thread" -> {
-                            visitorId = i.getLongExtra(Notifier.EXTRA_VISITOR, 0)
+                            visitorId = visitor
                             socialVm.openThread(visitorId)
                             screen = "thread"
                         }
@@ -116,10 +117,12 @@ class MainActivity : ComponentActivity() {
                 }
 
                 // Déconnexion ou révocation : revient à l'accueil et vide les états en mémoire.
-                LaunchedEffect(loggedIn) {
-                    if (settings != null && !loggedIn) {
+                val hasSettings = settings != null
+                LaunchedEffect(hasSettings, loggedIn) {
+                    if (hasSettings && !loggedIn) {
                         screen = "home"
-                        pendingNotification = null
+                        pendingNotifScreen = null
+                        vm.resetForLogout()
                         postsVm.resetForLogout()
                         socialVm.resetForLogout()
                     }
@@ -131,10 +134,13 @@ class MainActivity : ComponentActivity() {
                     val i = toOpen ?: return@LaunchedEffect
                     if (!loggedIn) return@LaunchedEffect
                     val target = i.getStringExtra(Notifier.EXTRA_SCREEN)
-                    if (target != null && screen == "editor" && postsVm.editor.value?.changed == true) {
-                        pendingNotification = i
+                    val visitor = i.getLongExtra(Notifier.EXTRA_VISITOR, 0L)
+                    val editorBusy = postsVm.editor.value?.let { it.changed || it.importing > 0 } == true
+                    if (target != null && screen == "editor" && editorBusy) {
+                        pendingNotifScreen = target
+                        pendingNotifVisitor = visitor
                     } else {
-                        applyNotification(i)
+                        applyNotificationTarget(target, visitor)
                     }
                     opened.value = null
                 }
@@ -340,19 +346,20 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        pendingNotification?.let { notif ->
+                        pendingNotifScreen?.let { notifScreen ->
                             AlertDialog(
-                                onDismissRequest = { pendingNotification = null },
+                                onDismissRequest = { pendingNotifScreen = null },
                                 title = { Text("Quitter l'éditeur ?") },
                                 text = { Text("Votre brouillon en cours reste conservé, vous le retrouverez en revenant.") },
                                 confirmButton = {
                                     TextButton(onClick = {
-                                        pendingNotification = null
-                                        applyNotification(notif)
+                                        val visitor = pendingNotifVisitor
+                                        pendingNotifScreen = null
+                                        applyNotificationTarget(notifScreen, visitor)
                                     }) { Text("Ouvrir") }
                                 },
                                 dismissButton = {
-                                    TextButton(onClick = { pendingNotification = null }) { Text("Rester ici") }
+                                    TextButton(onClick = { pendingNotifScreen = null }) { Text("Rester ici") }
                                 },
                             )
                         }

@@ -5,6 +5,8 @@ import android.os.Looper
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.Configuration
+import androidx.work.WorkManager
 import fr.johanbaskovec.voyage.VoyageApp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -30,6 +32,9 @@ class PostsViewModelTest {
     @Before
     fun setUp() {
         app = ApplicationProvider.getApplicationContext()
+        if (!WorkManager.isInitialized()) {
+            WorkManager.initialize(app, Configuration.Builder().build())
+        }
         app.getSharedPreferences("post_draft", Context.MODE_PRIVATE).edit().clear().commit()
     }
 
@@ -92,5 +97,58 @@ class PostsViewModelTest {
         assertNull(vm.editor.value)
         vm.consumeEditorMissing()
         assertFalse(vm.editorMissing.value)
+    }
+
+    @Test
+    fun savePreservesConcurrentlySyncedServerId() {
+        val dao = app.container.database.posts()
+        val clientId = "post-sync-race"
+        kotlinx.coroutines.runBlocking {
+            dao.save(
+                fr.johanbaskovec.voyage.data.PostEntity(
+                    clientId = clientId,
+                    serverId = null,
+                    title = "Brouillon local",
+                    body = "Texte initial",
+                    lat = 45.0,
+                    lon = 3.0,
+                    happenedAt = 1_700_000_000_000L,
+                    publishNow = false,
+                    updatedAt = 1_700_000_000_000L,
+                    dirty = true,
+                ),
+                emptyList(),
+            )
+        }
+
+        val vm = PostsViewModel(app)
+        vm.open(clientId)
+        repeat(40) {
+            shadowOf(Looper.getMainLooper()).idle()
+            if (vm.editor.value != null) return@repeat
+            Thread.sleep(25)
+        }
+        assertNotNull(vm.editor.value)
+        assertNull(vm.editor.value!!.serverId)
+
+        // PostSync termine l'envoi en arrière-plan pendant que l'utilisateur édite.
+        kotlinx.coroutines.runBlocking {
+            dao.setUploaded(clientId, 42L, 1_700_000_100_000L, "Johan", 1_700_000_000_000L, 1_700_000_050_000L)
+        }
+
+        vm.setTitle("Titre corrigé")
+        vm.save()
+        repeat(40) {
+            shadowOf(Looper.getMainLooper()).idle()
+            if (vm.editor.value?.saved == true) return@repeat
+            Thread.sleep(25)
+        }
+        assertTrue(vm.editor.value?.saved == true)
+
+        val stored = kotlinx.coroutines.runBlocking { dao.getPost(clientId) }
+        assertNotNull(stored)
+        assertEquals(42L, stored!!.serverId)
+        assertEquals("Titre corrigé", stored.title)
+        assertTrue(stored.dirty)
     }
 }

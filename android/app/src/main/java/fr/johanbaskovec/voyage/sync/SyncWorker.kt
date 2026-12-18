@@ -13,6 +13,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import fr.johanbaskovec.voyage.AppContainer
 import fr.johanbaskovec.voyage.container
+import fr.johanbaskovec.voyage.data.TokenRead
 import fr.johanbaskovec.voyage.net.ApiException
 import fr.johanbaskovec.voyage.notify.Notifier
 import kotlinx.coroutines.sync.Mutex
@@ -31,13 +32,17 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     override suspend fun doWork(): Result = syncMutex.withLock {
         val c = applicationContext.container
         val settings = c.settings.current()
-        val token = c.tokens.getAsync()
-        if (token == null) {
-            if (settings.username != null && !settings.needsLogin && c.tokens.wasInvalidated) {
-                c.settings.setNeedsLogin()
-                c.settings.setSyncResult(System.currentTimeMillis(), "Session expirée, reconnectez-vous.")
+        val token = when (val read = c.tokens.readAsync()) {
+            is TokenRead.Present -> read.token
+            TokenRead.TransientError -> return@withLock Result.retry()
+            TokenRead.Invalidated -> {
+                if (settings.username != null && !settings.needsLogin) {
+                    c.settings.setNeedsLogin()
+                    c.settings.setSyncResult(System.currentTimeMillis(), "Session expirée, reconnectez-vous.")
+                }
+                return@withLock Result.success()
             }
-            return@withLock Result.success()
+            TokenRead.Empty -> return@withLock Result.success()
         }
         if (settings.username == null || settings.needsLogin) return@withLock Result.success()
 
@@ -64,7 +69,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 return@withLock Result.success()
             }
             c.settings.setSyncResult(System.currentTimeMillis(), "Erreur du serveur (${e.status}) : ${e.message}")
-            return@withLock if (e.status >= 500) Result.retry() else Result.failure()
+            return@withLock if (e.status >= 500 || e.status == 408 || e.status == 429) Result.retry() else Result.failure()
         } catch (e: SerializationException) {
             Log.w(TAG, "sync failed: invalid response", e)
             c.settings.setSyncResult(System.currentTimeMillis(), "Réponse du serveur illisible (portail Wi-Fi ?).")

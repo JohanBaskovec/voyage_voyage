@@ -77,18 +77,18 @@ object VideoFiles {
         val source = withContext(Dispatchers.IO) { metadata(context, uri, withFrame = false) }
         if (source.durationMs > MAX_DURATION_MS) throw VideoTooLongException(source.durationMs)
 
-        val output = File(dir(context), "$clientId.mp4")
-        val tmp = File(output.path + ".tmp.mp4")
+        val (output, tmp) = withContext(Dispatchers.IO) {
+            val out = File(dir(context), "$clientId.mp4")
+            out to File(out.path + ".tmp.mp4")
+        }
         val minSide = min(source.width, source.height)
         val needsResize = minSide == 0 || minSide > SHORT_SIDE
-        transcode(context, uri, tmp, needsResize = needsResize, onProgress)
-        if (!tmp.renameTo(output)) {
-            tmp.delete()
-            throw IOException("Impossible d'enregistrer la vidéo")
-        }
-
-        return withContext(Dispatchers.IO) {
-            try {
+        return try {
+            transcode(context, uri, tmp, needsResize = needsResize, onProgress)
+            withContext(Dispatchers.IO) {
+                if (!tmp.renameTo(output)) {
+                    throw IOException("Impossible d'enregistrer la vidéo")
+                }
                 // Efface les métadonnées (GPS ©xyz, dates) sur le téléphone avant tout envoi.
                 try {
                     stripMp4Metadata(output)
@@ -114,17 +114,18 @@ object VideoFiles {
                         durationMs = result.durationMs.takeIf { it > 0 } ?: source.durationMs,
                         takenAt = source.takenAt,
                     )
-                } catch (e: Exception) {
+                } catch (t: Throwable) {
                     posterTmp.delete()
                     poster.delete()
-                    throw e
+                    throw t
                 } finally {
                     frame.recycle()
                 }
-            } catch (e: Exception) {
-                output.delete()
-                throw e
             }
+        } catch (t: Throwable) {
+            tmp.delete()
+            output.delete()
+            throw t
         }
     }
 
@@ -144,7 +145,7 @@ object VideoFiles {
         if (depth > 8) return
         var pos = start
         val header = ByteArray(8)
-        while (pos + 8 <= end) {
+        while (end - pos >= 8L) {
             raf.seek(pos)
             if (raf.read(header) != 8) break
             val size32 = ((header[0].toLong() and 0xFF) shl 24) or
@@ -160,7 +161,7 @@ object VideoFiles {
                     headerLen = 8L
                 }
                 1L -> {
-                    if (pos + 16 > end) break
+                    if (end - pos < 16L) break
                     boxSize = raf.readLong()
                     headerLen = 16L
                 }
@@ -169,7 +170,7 @@ object VideoFiles {
                     headerLen = 8L
                 }
             }
-            if (boxSize < headerLen || pos + boxSize > end) break
+            if (boxSize < headerLen || boxSize > end - pos) break
             val bodyStart = pos + headerLen
             val bodyEnd = pos + boxSize
             when (kind) {
@@ -179,11 +180,11 @@ object VideoFiles {
                     zeroRange(raf, bodyStart, bodyEnd)
                 }
                 "mvhd", "tkhd", "mdhd" -> {
-                    if (bodyStart + 12 <= bodyEnd) {
+                    if (bodyEnd - bodyStart >= 12L) {
                         raf.seek(bodyStart)
                         val version = raf.read()
                         val tsLen = if (version == 1) 16L else 8L
-                        if (bodyStart + 4 + tsLen <= bodyEnd) {
+                        if (bodyEnd - bodyStart >= 4L + tsLen) {
                             zeroRange(raf, bodyStart + 4, bodyStart + 4 + tsLen)
                         }
                     }
@@ -284,33 +285,40 @@ object VideoFiles {
         }
         try {
             suspendCancellableCoroutine { cont ->
-                val t = Transformer.Builder(context.applicationContext)
-                    .setVideoMimeType(MimeTypes.VIDEO_H264)
-                    .setAudioMimeType(MimeTypes.AUDIO_AAC)
-                    .setEncoderFactory(encoder)
-                    .addListener(object : Transformer.Listener {
-                        override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                            if (cont.isActive) cont.resume(Unit)
-                        }
-
-                        override fun onError(
-                            composition: Composition,
-                            exportResult: ExportResult,
-                            exportException: ExportException,
-                        ) {
-                            output.delete()
-                            if (cont.isActive) {
-                                cont.resumeWithException(IOException("Compression impossible", exportException))
+                try {
+                    val t = Transformer.Builder(context.applicationContext)
+                        .setVideoMimeType(MimeTypes.VIDEO_H264)
+                        .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                        .setEncoderFactory(encoder)
+                        .addListener(object : Transformer.Listener {
+                            override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                                if (cont.isActive) cont.resume(Unit)
                             }
+
+                            override fun onError(
+                                composition: Composition,
+                                exportResult: ExportResult,
+                                exportException: ExportException,
+                            ) {
+                                output.delete()
+                                if (cont.isActive) {
+                                    cont.resumeWithException(IOException("Compression impossible", exportException))
+                                }
+                            }
+                        })
+                        .build()
+                    transformer = t
+                    t.start(composition, output.path)
+                    cont.invokeOnCancellation {
+                        Handler(Looper.getMainLooper()).post {
+                            t.cancel()
+                            output.delete()
                         }
-                    })
-                    .build()
-                transformer = t
-                t.start(composition, output.path)
-                cont.invokeOnCancellation {
-                    Handler(Looper.getMainLooper()).post {
-                        t.cancel()
-                        output.delete()
+                    }
+                } catch (e: RuntimeException) {
+                    output.delete()
+                    if (cont.isActive) {
+                        cont.resumeWithException(IOException("Compression impossible", e))
                     }
                 }
             }

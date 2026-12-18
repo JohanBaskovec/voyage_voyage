@@ -53,6 +53,7 @@ data class ThreadState(
 
 data class CommentsState(
     val loading: Boolean = false,
+    val loaded: Boolean = false,
     val comments: List<CommentDto> = emptyList(),
     /** Commentaires plus récents que celui-ci : affichés comme nouveaux. */
     val lastSeen: Long = 0,
@@ -83,7 +84,15 @@ class SocialViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Lance [block] avec l'adresse du serveur et le jeton ; renvoie un message d'erreur lisible. */
     private suspend fun <T> api(block: suspend (server: String, token: String) -> T): Result<T> {
-        val token = c.tokens.getAsync() ?: return Result.failure(IOException("non connecté"))
+        val token = when (val read = c.tokens.readAsync()) {
+            is fr.johanbaskovec.voyage.data.TokenRead.Present -> read.token
+            fr.johanbaskovec.voyage.data.TokenRead.Invalidated -> {
+                if (c.settings.current().username != null) c.settings.setNeedsLogin()
+                return Result.failure(ApiException(401, "unauthorized"))
+            }
+            fr.johanbaskovec.voyage.data.TokenRead.Empty,
+            fr.johanbaskovec.voyage.data.TokenRead.TransientError -> return Result.failure(IOException("non connecté"))
+        }
         return try {
             Result.success(block(c.settings.current().serverUrl, token))
         } catch (e: ApiException) {
@@ -133,8 +142,8 @@ class SocialViewModel(app: Application) : AndroidViewModel(app) {
             val result = api { s, t -> c.api.invitations(s, t) to c.api.visitors(s, t) }
             _guests.update { g ->
                 result.fold(
-                    { (inv, vis) -> g.copy(loading = false, busy = false, invitations = inv, visitors = vis) },
-                    { g.copy(loading = false, busy = false, error = it.readable("Chargement impossible")) },
+                    { (inv, vis) -> g.copy(loading = false, invitations = inv, visitors = vis) },
+                    { g.copy(loading = false, error = it.readable("Chargement impossible")) },
                 )
             }
         }
@@ -202,7 +211,10 @@ class SocialViewModel(app: Application) : AndroidViewModel(app) {
         _guests.update { it.copy(busy = true, error = null) }
         viewModelScope.launch {
             api(block).fold(
-                { loadGuests() },
+                {
+                    _guests.update { it.copy(busy = false) }
+                    loadGuests()
+                },
                 { e -> _guests.update { it.copy(busy = false, error = e.readable(label)) } },
             )
         }
@@ -265,7 +277,7 @@ class SocialViewModel(app: Application) : AndroidViewModel(app) {
             val result = api { s, t -> c.api.recentComments(s, t) }
             _comments.update { st ->
                 result.fold(
-                    { st.copy(loading = false, comments = it, lastSeen = lastSeen) },
+                    { st.copy(loading = false, loaded = true, comments = it, lastSeen = lastSeen) },
                     { st.copy(loading = false, error = it.readable("Chargement impossible")) },
                 )
             }

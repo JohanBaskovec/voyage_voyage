@@ -104,8 +104,6 @@ object PostSync {
             } catch (e: FileNotFoundException) {
                 Log.w(TAG, "missing local file for post ${post.clientId}", e)
                 dao.setSyncError(post.clientId, "Photo ou vidéo introuvable sur le téléphone.")
-            } catch (e: IllegalStateException) {
-                dao.setSyncError(post.clientId, "Photo introuvable sur le téléphone.")
             }
         }
 

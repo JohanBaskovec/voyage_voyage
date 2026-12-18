@@ -25,6 +25,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -50,22 +51,20 @@ fun CommentsScreen(
     actions: CommentsActions,
     modifier: Modifier = Modifier,
 ) {
-    var loadedOnce by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        if (!loadedOnce) {
-            loadedOnce = true
-            actions.onLoad()
-        }
+        if (!state.loaded && !state.loading) actions.onLoad()
     }
     var replyToId by rememberSaveable { mutableStateOf<Long?>(null) }
     var toDeleteId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var lastClosedSent by rememberSaveable { mutableIntStateOf(state.sent) }
+    var lastClosedSent by remember { mutableIntStateOf(state.sent) }
     val replyTo = replyToId?.let { id -> state.comments.find { it.id == id } }
     val toDelete = toDeleteId?.let { id -> state.comments.find { it.id == id } }
     // Le dialogue de réponse se ferme une fois la réponse publiée.
     LaunchedEffect(state.sent) {
         if (state.sent > lastClosedSent) {
             replyToId = null
+            lastClosedSent = state.sent
+        } else if (state.sent < lastClosedSent) {
             lastClosedSent = state.sent
         }
     }

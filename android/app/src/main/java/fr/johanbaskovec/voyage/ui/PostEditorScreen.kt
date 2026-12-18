@@ -108,8 +108,10 @@ fun PostEditorScreen(
 
     LaunchedEffect(state.saved) { if (state.saved) actions.onClose() }
 
+    val hasUnsavedWork = state.changed || state.importing > 0
     BackHandler(enabled = !pickingPlace) {
-        if (state.changed) confirmLeave = true else actions.onClose()
+        if (state.saving) return@BackHandler
+        if (hasUnsavedWork) confirmLeave = true else actions.onClose()
     }
 
     if (pickingPlace) {
@@ -138,7 +140,10 @@ fun PostEditorScreen(
             Modifier.padding(start = 4.dp, end = 12.dp, top = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = { if (state.changed) confirmLeave = true else actions.onClose() }) {
+            IconButton(
+                onClick = { if (hasUnsavedWork) confirmLeave = true else actions.onClose() },
+                enabled = !state.saving,
+            ) {
                 Icon(painterResource(R.drawable.ic_back), contentDescription = "Retour")
             }
             Text(
@@ -163,6 +168,7 @@ fun PostEditorScreen(
             item {
                 Surface(
                     onClick = actions.onPickPhotos,
+                    enabled = !state.saving,
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.secondaryContainer,
                     modifier = Modifier.size(112.dp),
@@ -321,11 +327,16 @@ fun PostEditorScreen(
         }
     }
 
+    LaunchedEffect(editingPhoto, state.photos) {
+        val id = editingPhoto
+        if (id != null && state.photos.none { it.clientId == id }) {
+            editingPhoto = null
+        }
+    }
+
     editingPhoto?.let { id ->
         val photo = state.photos.find { it.clientId == id }
-        if (photo == null) {
-            editingPhoto = null
-        } else {
+        if (photo != null) {
             PhotoDialog(
                 photo = photo,
                 serverUrl = serverUrl,

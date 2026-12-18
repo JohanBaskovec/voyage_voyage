@@ -57,4 +57,25 @@ class VideoFilesTest {
             file.delete()
         }
     }
+
+    @Test
+    fun stripMp4MetadataHandlesOverflowing64BitBox() {
+        val file = File.createTempFile("voyage-video-ovf-", ".mp4")
+        try {
+            val mp4 = ByteArrayOutputStream().apply {
+                write(mp4Box("ftyp", "isom\u0000\u0000\u0002\u0000".toByteArray(Charsets.ISO_8859_1)))
+                write(ByteBuffer.allocate(4).putInt(1).array())
+                write("udta".toByteArray(Charsets.ISO_8859_1))
+                write(ByteBuffer.allocate(8).putLong(Long.MAX_VALUE).array())
+                write("payload-unchanged".toByteArray(Charsets.ISO_8859_1))
+            }.toByteArray()
+            file.writeBytes(mp4)
+
+            VideoFiles.stripMp4Metadata(file)
+
+            org.junit.Assert.assertArrayEquals(mp4, file.readBytes())
+        } finally {
+            file.delete()
+        }
+    }
 }

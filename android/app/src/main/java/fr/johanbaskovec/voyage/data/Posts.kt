@@ -104,7 +104,7 @@ interface PostDao {
     suspend fun get(clientId: String): PostWithPhotos?
 
     @Transaction
-    @Query("SELECT * FROM posts WHERE dirty = 1 AND deleted = 0 ORDER BY updatedAt")
+    @Query("SELECT * FROM posts WHERE dirty = 1 AND deleted = 0 AND syncError IS NULL ORDER BY updatedAt")
     suspend fun dirty(): List<PostWithPhotos>
 
     @Query("SELECT * FROM posts WHERE deleted = 1")

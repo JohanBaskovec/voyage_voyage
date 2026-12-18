@@ -31,6 +31,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -129,10 +130,12 @@ fun ThreadScreen(
     modifier: Modifier = Modifier,
 ) {
     var draft by rememberSaveable(state.visitorId) { mutableStateOf("") }
-    var lastClearedSent by rememberSaveable(state.visitorId) { mutableIntStateOf(state.sent) }
+    var lastClearedSent by remember(state.visitorId) { mutableIntStateOf(state.sent) }
     LaunchedEffect(state.sent) {
         if (state.sent > lastClearedSent) {
             draft = ""
+            lastClearedSent = state.sent
+        } else if (state.sent < lastClearedSent) {
             lastClearedSent = state.sent
         }
     }

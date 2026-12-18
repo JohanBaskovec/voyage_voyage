@@ -76,7 +76,7 @@ object Notifier {
         if (inbox.unreadMessages == 0) cancelAllMessages(context)
         plan.readThreads.forEach { cancelThread(context, it) }
         plan.messages.forEach { notifyMessage(context, it) }
-        if (plan.messages.size > 1) notifyMessagesSummary(context)
+        if (plan.messages.isNotEmpty()) syncMessagesSummary(context, plan.messages.size)
         if (plan.comments.isNotEmpty()) notifyComments(context, plan.comments)
         store.setNotified(plan.state.messagesAt, plan.state.commentId)
         if (plan.messages.isNotEmpty() || plan.comments.isNotEmpty()) {
@@ -86,6 +86,11 @@ object Notifier {
 
     fun cancelThread(context: Context, visitorId: Long) {
         NotificationManagerCompat.from(context).cancel(messageId(visitorId))
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val remaining = manager.activeNotifications.count {
+            it.notification.group == GROUP_MESSAGES && it.id != MESSAGES_SUMMARY_ID
+        }
+        if (remaining <= 1) manager.cancel(MESSAGES_SUMMARY_ID)
     }
 
     fun cancelComments(context: Context) {
@@ -102,6 +107,16 @@ object Notifier {
         manager.activeNotifications
             .filter { it.notification.group == GROUP_MESSAGES }
             .forEach { manager.cancel(it.id) }
+    }
+
+    private fun syncMessagesSummary(context: Context, newlyPosted: Int) {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val activeChildren = manager.activeNotifications.count {
+            it.notification.group == GROUP_MESSAGES && it.id != MESSAGES_SUMMARY_ID
+        }
+        if (activeChildren > 1 || newlyPosted > 1) {
+            notifyMessagesSummary(context)
+        }
     }
 
     private fun messageId(visitorId: Long) = MESSAGE_ID_BASE + (visitorId % 1_000_000).toInt()
@@ -140,6 +155,7 @@ object Notifier {
             .setShowWhen(true)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setGroup(GROUP_MESSAGES)
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
             .setAutoCancel(true)
             .setContentIntent(open(context, id, "thread", t.visitorId))
             .build()
@@ -153,6 +169,8 @@ object Notifier {
             .setContentTitle("Messages de vos proches")
             .setGroup(GROUP_MESSAGES)
             .setGroupSummary(true)
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+            .setSilent(true)
             .setAutoCancel(true)
             .setContentIntent(open(context, MESSAGES_SUMMARY_ID, "threads"))
             .build()

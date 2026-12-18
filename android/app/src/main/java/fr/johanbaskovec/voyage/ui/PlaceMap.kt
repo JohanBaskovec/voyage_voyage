@@ -75,10 +75,10 @@ fun PlaceMap(
     }
     // Aperçu : suit le lieu choisi ailleurs sans relancer un second getMapAsync au premier rendu.
     if (!interactive) {
-        var initialized = remember(mapView) { false }
+        val initialized = remember(mapView) { BooleanArray(1) }
         LaunchedEffect(lat, lon) {
-            if (!initialized) {
-                initialized = true
+            if (!initialized[0]) {
+                initialized[0] = true
                 return@LaunchedEffect
             }
             mapView.getMapAsync { map ->

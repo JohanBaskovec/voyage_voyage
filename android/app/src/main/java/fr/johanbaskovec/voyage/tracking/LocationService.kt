@@ -50,6 +50,8 @@ class LocationService : LifecycleService() {
     private var watchingMotion = false
     private var lastSaved: PointEntity? = null
     private var savedSinceSync = 0
+    private var latestStartId = 0
+    private var requestSeq = 0L
     @Volatile
     private var destroyed = false
 
@@ -61,13 +63,11 @@ class LocationService : LifecycleService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
-        if (intent?.action == ACTION_STOP) {
-            stopTracking()
-            return START_NOT_STICKY
-        }
+        latestStartId = startId
+        destroyed = false
         if (!PermissionState.of(this).canTrack) {
             Log.w(TAG, "location permission missing, stopping")
-            stopTracking()
+            stopTracking(startId)
             return START_NOT_STICKY
         }
         try {
@@ -75,22 +75,23 @@ class LocationService : LifecycleService() {
         } catch (e: SecurityException) {
             // Démarrage depuis l'arrière-plan sans l'autorisation « Toujours » (Android 14+).
             Log.w(TAG, "cannot start in foreground (permission)", e)
-            stopSelf()
+            stopSelf(startId)
             return START_NOT_STICKY
         } catch (e: IllegalStateException) {
             // ForegroundServiceStartNotAllowedException (Android 12+).
             Log.w(TAG, "cannot start in foreground (background restriction)", e)
-            stopSelf()
+            stopSelf(startId)
             return START_NOT_STICKY
         }
         lifecycleScope.launch {
             val settings = container.settings.current()
+            if (startId != latestStartId) return@launch
             if (destroyed || !settings.trackingEnabled) {
-                stopTracking()
+                stopTracking(startId)
                 return@launch
             }
             mutex.withLock {
-                if (destroyed) return@withLock
+                if (destroyed || startId != latestStartId) return@withLock
                 // Restaure l'état immobile après un redémarrage du processus (START_STICKY).
                 MotionState.restore(this@LocationService)
                 lastSaved = lastSaved ?: container.database.points().last()
@@ -136,8 +137,16 @@ class LocationService : LifecycleService() {
                 .setWaitForAccurateLocation(false)
                 .build()
         }
+        val seq = ++requestSeq
         fused.requestLocationUpdates(request, callback, Looper.getMainLooper())
-            .addOnFailureListener { Log.w(TAG, "requestLocationUpdates failed", it) }
+            .addOnFailureListener { err ->
+                Log.w(TAG, "requestLocationUpdates failed", err)
+                lifecycleScope.launch {
+                    mutex.withLock {
+                        if (seq == requestSeq) mode = null
+                    }
+                }
+            }
         mode = newMode
         paused = newPaused
         MotionState.setGpsPaused(newPaused)
@@ -146,6 +155,7 @@ class LocationService : LifecycleService() {
     }
 
     private suspend fun handle(location: Location) = mutex.withLock {
+        if (destroyed) return@withLock
         val currentMode = mode ?: return@withLock
         // Les mesures « fictives » (applis de simulation de position) sont ignorées.
         if (location.isMockLocation()) return@withLock
@@ -184,6 +194,7 @@ class LocationService : LifecycleService() {
         )
         container.database.points().insert(point)
         lastSaved = point
+        if (destroyed) return@withLock
         updateNotification(point)
 
         savedSinceSync++
@@ -205,6 +216,7 @@ class LocationService : LifecycleService() {
 
     @SuppressLint("MissingPermission") // sans autorisation, la notification n'est simplement pas mise à jour
     private fun updateNotification(point: PointEntity) {
+        if (destroyed) return
         val manager = NotificationManagerCompat.from(this)
         if (manager.areNotificationsEnabled()) {
             try {
@@ -239,7 +251,7 @@ class LocationService : LifecycleService() {
             .build()
     }
 
-    private fun stopTracking() {
+    private fun stopTracking(startId: Int) {
         destroyed = true
         fused.removeLocationUpdates(callback)
         ActivityTracking.stop(this)
@@ -248,7 +260,7 @@ class LocationService : LifecycleService() {
         paused = false
         MotionState.setGpsPaused(false)
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        stopSelf(startId)
         // Envoie les derniers points dès que possible.
         if (wasActive) SyncScheduler.syncNow(this)
     }
@@ -269,7 +281,6 @@ class LocationService : LifecycleService() {
         private const val TAG = "LocationService"
         private const val NOTIFICATION_ID = 1
         private const val SYNC_EVERY_N_POINTS = 20
-        private const val ACTION_STOP = "fr.johanbaskovec.voyage.STOP_TRACKING"
 
         /** Démarre (ou met à jour le mode de) l'enregistrement. */
         fun start(context: Context) {

@@ -104,6 +104,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _publication = MutableStateFlow(PublicationState())
     val publication: StateFlow<PublicationState> = _publication.asStateFlow()
 
+    private suspend fun readToken(): String? = when (val read = c.tokens.readAsync()) {
+        is fr.johanbaskovec.voyage.data.TokenRead.Present -> read.token
+        fr.johanbaskovec.voyage.data.TokenRead.Invalidated -> {
+            if (c.settings.current().username != null) c.settings.setNeedsLogin()
+            null
+        }
+        fr.johanbaskovec.voyage.data.TokenRead.Empty,
+        fr.johanbaskovec.voyage.data.TokenRead.TransientError -> null
+    }
+
     private suspend fun handleUnauthorized(e: Throwable) {
         if (e is ApiException && e.isUnauthorized) {
             c.settings.setNeedsLogin()
@@ -112,10 +122,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadPublication() {
         viewModelScope.launch {
-            val token = c.tokens.getAsync() ?: return@launch
+            val token = readToken() ?: return@launch
             try {
                 val res = c.api.siteSettings(c.settings.current().serverUrl, token)
-                _publication.value = PublicationState(hours = res.publicDelayHours, tripStart = res.tripStart)
+                _publication.update { cur ->
+                    if (cur.saving) cur else PublicationState(hours = res.publicDelayHours, tripStart = res.tripStart)
+                }
             } catch (e: ApiException) {
                 handleUnauthorized(e)
                 _publication.update { it.copy(error = "Délai de publication inconnu : ${e.message}") }
@@ -132,13 +144,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val previous = _publication.value
         _publication.value = previous.copy(hours = hours, saving = true, error = null)
         viewModelScope.launch {
-            val token = c.tokens.getAsync()
+            val token = readToken()
             if (token == null) {
                 _publication.value = previous
                 return@launch
             }
+            var ok = false
             _publication.value = try {
                 val res = c.api.setPublicDelay(c.settings.current().serverUrl, token, hours)
+                ok = true
                 PublicationState(hours = res.publicDelayHours, tripStart = res.tripStart)
             } catch (e: ApiException) {
                 handleUnauthorized(e)
@@ -148,7 +162,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: SerializationException) {
                 previous.copy(saving = false, error = "Réponse du serveur illisible (portail Wi-Fi ?).")
             }
-            loadStats()
+            if (ok) loadStats()
         }
     }
 
@@ -158,13 +172,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val previous = _publication.value
         _publication.value = previous.copy(tripStart = date, saving = true, tripStartError = null)
         viewModelScope.launch {
-            val token = c.tokens.getAsync()
+            val token = readToken()
             if (token == null) {
                 _publication.value = previous
                 return@launch
             }
+            var ok = false
             _publication.value = try {
                 val res = c.api.setTripStart(c.settings.current().serverUrl, token, date)
+                ok = true
                 PublicationState(hours = res.publicDelayHours, tripStart = res.tripStart)
             } catch (e: ApiException) {
                 handleUnauthorized(e)
@@ -174,7 +190,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: SerializationException) {
                 previous.copy(saving = false, tripStartError = "Réponse du serveur illisible (portail Wi-Fi ?).")
             }
-            loadStats()
+            if (ok) loadStats()
         }
     }
 
@@ -248,22 +264,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun loadDevices() {
         _devices.update { it.copy(loading = true, error = null) }
         viewModelScope.launch {
-            val token = c.tokens.getAsync()
+            val token = readToken()
             if (token == null) {
                 _devices.update { it.copy(loading = false) }
                 return@launch
             }
-            _devices.update { cur ->
-                try {
-                    DevicesState(devices = c.api.devices(c.settings.current().serverUrl, token))
-                } catch (e: ApiException) {
-                    handleUnauthorized(e)
-                    cur.copy(loading = false, error = "Impossible de charger les appareils : ${e.message}")
-                } catch (e: IOException) {
-                    cur.copy(loading = false, error = "Impossible de charger les appareils : ${e.message}")
-                } catch (e: SerializationException) {
-                    cur.copy(loading = false, error = "Réponse du serveur illisible (portail Wi-Fi ?).")
-                }
+            val serverUrl = c.settings.current().serverUrl
+            try {
+                val list = c.api.devices(serverUrl, token)
+                _devices.update { cur -> cur.copy(devices = list, loading = false, error = null) }
+            } catch (e: ApiException) {
+                handleUnauthorized(e)
+                _devices.update { it.copy(loading = false, error = "Impossible de charger les appareils : ${e.message}") }
+            } catch (e: IOException) {
+                _devices.update { it.copy(loading = false, error = "Impossible de charger les appareils : ${e.message}") }
+            } catch (e: SerializationException) {
+                _devices.update { it.copy(loading = false, error = "Réponse du serveur illisible (portail Wi-Fi ?).") }
             }
         }
     }
@@ -272,7 +288,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (_devices.value.revoking != null) return
         _devices.update { it.copy(revoking = id, error = null) }
         viewModelScope.launch {
-            val token = c.tokens.getAsync()
+            val token = readToken()
             if (token == null) {
                 _devices.update { it.copy(revoking = null) }
                 return@launch
@@ -301,22 +317,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private var loggingOut = false
+
     fun logout() {
+        if (loggingOut) return
+        loggingOut = true
         viewModelScope.launch {
-            LocationService.stop(getApplication())
-            val token = c.tokens.getAsync()
-            if (token != null) {
-                // Au mieux : si le serveur est injoignable, le jeton est quand même oublié ici.
-                try {
-                    c.api.logout(c.settings.current().serverUrl, token)
-                } catch (e: IOException) {
-                    Log.w("MainViewModel", "logout request failed", e)
+            try {
+                LocationService.stop(getApplication())
+                val serverUrl = c.settings.current().serverUrl
+                val token = c.tokens.getAsync()
+                c.tokens.clearAsync()
+                Notifier.cancelAll(getApplication())
+                resetForLogout()
+                c.settings.setLoggedOut()
+                // Révocation côté serveur en arrière-plan pour ne pas bloquer la sortie hors ligne.
+                if (token != null) {
+                    launch {
+                        try {
+                            c.api.logout(serverUrl, token)
+                        } catch (e: IOException) {
+                            Log.w("MainViewModel", "logout request failed", e)
+                        }
+                    }
                 }
+            } finally {
+                loggingOut = false
             }
-            c.tokens.clearAsync()
-            Notifier.cancelAll(getApplication())
-            resetForLogout()
-            c.settings.setLoggedOut()
         }
     }
 

@@ -315,7 +315,7 @@ private fun PublicationCard(state: PublicationState, onChange: (Int) -> Unit) {
     var dragged by remember { mutableStateOf<Float?>(null) }
     val index = dragged ?: DELAY_STEPS.indexOfLast { it <= (hours ?: 48) }.coerceAtLeast(0).toFloat()
     // La valeur du serveur peut ne pas tomber sur un cran : on l'affiche telle quelle.
-    val shown = dragged?.let { DELAY_STEPS[it.roundToInt()] } ?: hours
+    val shown = dragged?.let { DELAY_STEPS[it.roundToInt().coerceIn(DELAY_STEPS.indices)] } ?: hours
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
