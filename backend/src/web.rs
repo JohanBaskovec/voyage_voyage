@@ -468,28 +468,37 @@ struct Public {
 }
 
 #[derive(Default)]
-pub struct TrackCache(std::sync::Mutex<Option<(Instant, Public)>>);
+pub struct TrackCache {
+    value: std::sync::Mutex<Option<(Instant, Public)>>,
+    recompute: tokio::sync::Mutex<()>,
+}
 
 impl TrackCache {
     pub fn clear(&self) {
-        *self.0.lock().unwrap() = None;
+        *self.value.lock().unwrap() = None;
+    }
+
+    fn get_fresh(&self) -> Option<Public> {
+        self.value
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < TRACK_CACHE_TTL)
+            .map(|(_, v)| v.clone())
     }
 }
 
 async fn public_data(state: &AppState) -> anyhow::Result<Public> {
-    let cached = state
-        .track_cache
-        .0
-        .lock()
-        .unwrap()
-        .as_ref()
-        .filter(|(at, _)| at.elapsed() < TRACK_CACHE_TTL)
-        .map(|(_, v)| v.clone());
-    if let Some(v) = cached {
+    if let Some(v) = state.track_cache.get_fresh() {
+        return Ok(v);
+    }
+    // Évite le calcul en double quand /track et /stats arrivent en même temps.
+    let _guard = state.track_cache.recompute.lock().await;
+    if let Some(v) = state.track_cache.get_fresh() {
         return Ok(v);
     }
     let v = compute_public(state).await?;
-    *state.track_cache.0.lock().unwrap() = Some((Instant::now(), v.clone()));
+    *state.track_cache.value.lock().unwrap() = Some((Instant::now(), v.clone()));
     Ok(v)
 }
 
@@ -571,22 +580,25 @@ async fn compute_public(state: &AppState) -> anyhow::Result<Public> {
         photos,
         videos,
     };
-    let (track, stats) = {
-        let paths = state.matcher.paths.read().unwrap();
-        (
-            track::build(&points, &zones, tz, &paths),
-            stats::compute(&points, &zones, tz, extra, &paths),
-        )
-    };
+    let matcher = state.matcher.clone();
+    let (track_out, stats_out) = tokio::task::spawn_blocking(move || {
+        let cleaned = track::clean(&points);
+        let paths = matcher.paths.read().unwrap();
+        let tr = track::build_cleaned(&cleaned, &zones, tz, &paths);
+        let st = stats::compute_cleaned(&points, &cleaned, &zones, tz, extra, &paths);
+        (tr, st)
+    })
+    .await?;
     // Les morceaux pas encore recalés le seront en arrière-plan.
-    state.matcher.request(track.pending.clone());
-    let mut track = track::to_geojson(&track);
-    // Le compteur de jours part de la date de départ, si elle est choisie.
-    track["stats"]["days"] = stats.days.into();
-    track["stats"]["first_date"] = serde_json::to_value(stats.first_date)?;
+    state.matcher.request(track_out.pending.clone());
+    let mut track = track::to_geojson(&track_out);
+    // Le compteur de jours et les dates suivent les statistiques (y compris les jours à l'arrêt).
+    track["stats"]["days"] = stats_out.days.into();
+    track["stats"]["first_date"] = serde_json::to_value(stats_out.first_date)?;
+    track["stats"]["last_date"] = serde_json::to_value(stats_out.last_date)?;
     Ok(Public {
         track,
-        stats: serde_json::to_value(&stats)?,
+        stats: serde_json::to_value(&stats_out)?,
     })
 }
 

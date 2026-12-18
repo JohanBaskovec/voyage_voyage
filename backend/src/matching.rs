@@ -341,7 +341,7 @@ pub fn slice(
     }
     out.push((b.lat, b.lon));
     out.dedup();
-    Some(out)
+    (out.len() >= 2).then_some(out)
 }
 
 /// Le chemin entre deux positions, s'il est crédible.
@@ -549,7 +549,10 @@ impl Matcher {
     }
 
     async fn store(&self, db: &SqlitePool, results: Vec<LegResult>) -> anyhow::Result<()> {
-        let mut tx = db.begin().await?;
+        if results.is_empty() {
+            return Ok(());
+        }
+        let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
         for (key, path) in &results {
             sqlx::query(
                 "INSERT OR REPLACE INTO matched_legs (key, path, version, created_at)
@@ -570,26 +573,67 @@ impl Matcher {
         Ok(())
     }
 
+    fn requeue_runs(&self, runs: &[Run]) {
+        let mut remaining: Vec<(RawPoint, RawPoint)> = runs
+            .iter()
+            .flat_map(|r| r.points.windows(2).map(|w| (w[0], w[1])))
+            .collect();
+        if remaining.is_empty() {
+            return;
+        }
+        let mut pending = self.pending.lock().unwrap();
+        remaining.append(&mut pending);
+        *pending = remaining;
+    }
+
     /// Recale les morceaux en attente ; rend le nombre de morceaux traités.
     pub async fn process(
         &self,
         db: &SqlitePool,
         client: &reqwest::Client,
     ) -> anyhow::Result<usize> {
+        let (done, err) = self.process_inner(db, client).await;
+        match err {
+            Some(e) => Err(e),
+            None => Ok(done),
+        }
+    }
+
+    async fn process_inner(
+        &self,
+        db: &SqlitePool,
+        client: &reqwest::Client,
+    ) -> (usize, Option<anyhow::Error>) {
         let Some(url) = self.url.as_deref() else {
-            return Ok(0);
+            return (0, None);
         };
         let legs = self.take_pending();
         let (runs, straight) = plan(&legs);
         let mut done = straight.len();
-        self.store(db, straight.into_iter().map(|k| (k, None)).collect())
-            .await?;
-        for run in runs {
-            let results = match_run(client, url, run).await?;
-            done += results.len();
-            self.store(db, results).await?;
+        if let Err(err) = self
+            .store(db, straight.into_iter().map(|k| (k, None)).collect())
+            .await
+        {
+            self.requeue_runs(&runs);
+            return (0, Some(err));
         }
-        Ok(done)
+        for (idx, run) in runs.iter().enumerate() {
+            match match_run(client, url, run.clone()).await {
+                Ok(results) => {
+                    if let Err(err) = self.store(db, results).await {
+                        self.requeue_runs(&runs[idx..]);
+                        return (done, Some(err));
+                    }
+                    done += run.points.len().saturating_sub(1);
+                }
+                Err(err) => {
+                    // Remet en file les tronçons restants pour le prochain essai.
+                    self.requeue_runs(&runs[idx..]);
+                    return (done, Some(err));
+                }
+            }
+        }
+        (done, None)
     }
 }
 
@@ -613,16 +657,14 @@ pub fn spawn(
                 _ = matcher.notify.notified() => {}
                 _ = tokio::time::sleep(Duration::from_secs(600)) => {}
             }
-            match matcher.process(&db, &client).await {
-                Ok(0) => {}
-                Ok(n) => {
-                    tracing::info!(legs = n, "track legs matched to the map");
-                    on_update();
-                }
-                Err(e) => {
-                    tracing::warn!("map matching unavailable: {e:#}");
-                    tokio::time::sleep(Duration::from_secs(300)).await;
-                }
+            let (done, err) = matcher.process_inner(&db, &client).await;
+            if done > 0 {
+                tracing::info!(legs = done, "track legs matched to the map");
+                on_update();
+            }
+            if let Some(e) = err {
+                tracing::warn!("map matching unavailable: {e:#}");
+                tokio::time::sleep(Duration::from_secs(300)).await;
             }
         }
     });

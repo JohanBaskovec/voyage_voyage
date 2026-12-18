@@ -301,24 +301,31 @@ fn site_origin(base_url: &str) -> &str {
     }
 }
 
+/// Intervalle minimal entre deux mises à jour de `devices.last_used_at`
+/// (évite d'écrire dans SQLite à chaque requête GET authentifiée).
+const LAST_USED_THROTTLE_MS: i64 = 5 * 60_000;
+
 /// Session du site, si le cookie est présent et valide.
 pub async fn user_from_token(db: &SqlitePool, token: &str) -> Result<Option<AuthUser>, AppError> {
-    let row: Option<(i64, i64, String, String, String)> = sqlx::query_as(
-        "SELECT d.id, u.id, u.username, u.display_name, u.role
+    let row: Option<(i64, Option<i64>, i64, String, String, String)> = sqlx::query_as(
+        "SELECT d.id, d.last_used_at, u.id, u.username, u.display_name, u.role
          FROM devices d JOIN users u ON u.id = d.user_id
          WHERE d.token_hash = ? AND d.revoked_at IS NULL AND u.disabled_at IS NULL",
     )
     .bind(token_hash(token))
     .fetch_optional(db)
     .await?;
-    let Some((device_id, id, username, display_name, role)) = row else {
+    let Some((device_id, last_used_at, id, username, display_name, role)) = row else {
         return Ok(None);
     };
-    sqlx::query("UPDATE devices SET last_used_at = ? WHERE id = ?")
-        .bind(now_ms())
-        .bind(device_id)
-        .execute(db)
-        .await?;
+    let now = now_ms();
+    if last_used_at.is_none_or(|t| now.saturating_sub(t) >= LAST_USED_THROTTLE_MS) {
+        sqlx::query("UPDATE devices SET last_used_at = ? WHERE id = ?")
+            .bind(now)
+            .bind(device_id)
+            .execute(db)
+            .await?;
+    }
     Ok(Some(AuthUser {
         user: User {
             id,
@@ -375,15 +382,26 @@ impl FromRequestParts<AppState> for ClientIp {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         if state.config.trust_proxy {
-            let forwarded = forwarded_client_ip(
-                parts
-                    .headers
-                    .get_all("x-forwarded-for")
-                    .iter()
-                    .filter_map(|v| v.to_str().ok()),
-            );
-            if forwarded.is_some() {
+            let has_xff = parts.headers.contains_key("x-forwarded-for");
+            if has_xff {
+                let forwarded = forwarded_client_ip(
+                    parts
+                        .headers
+                        .get_all("x-forwarded-for")
+                        .iter()
+                        .filter_map(|v| v.to_str().ok()),
+                );
+                // Si X-Forwarded-For est présent mais illisible, on ne retombe pas sur
+                // l'IP locale du proxy (127.0.0.1) pour ne pas bloquer tous les visiteurs.
                 return Ok(ClientIp(forwarded));
+            }
+            if let Some(real_ip) = parts
+                .headers
+                .get("x-real-ip")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.trim().parse().ok())
+            {
+                return Ok(ClientIp(Some(real_ip)));
             }
         }
         let peer = parts
@@ -415,11 +433,36 @@ pub struct RateLimiter {
 }
 
 impl RateLimiter {
+    const MAX_KEYS: usize = 10_000;
+
     pub fn new(max_failures: usize, window: Duration) -> Self {
         RateLimiter {
             max_failures,
             window,
             failures: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn prune_locked(&self, map: &mut HashMap<String, Vec<Instant>>, now: Instant) {
+        if map.len() < Self::MAX_KEYS {
+            return;
+        }
+        map.retain(|_, list| {
+            list.retain(|t| now.duration_since(*t) < self.window);
+            !list.is_empty()
+        });
+        // Si plus de MAX_KEYS entrées restent actives (ex. flood de clés), on évince
+        // la moitié la plus ancienne pour borner la mémoire et le coût CPU.
+        if map.len() >= Self::MAX_KEYS {
+            let mut ages: Vec<(Instant, String)> = map
+                .iter()
+                .filter_map(|(k, v)| v.last().copied().map(|t| (t, k.clone())))
+                .collect();
+            ages.sort_unstable_by_key(|(t, _)| *t);
+            let drop_count = ages.len() / 2;
+            for (_, k) in ages.into_iter().take(drop_count) {
+                map.remove(&k);
+            }
         }
     }
 
@@ -429,7 +472,11 @@ impl RateLimiter {
         match map.get_mut(key) {
             Some(list) => {
                 list.retain(|t| now.duration_since(*t) < self.window);
-                list.len() >= self.max_failures
+                let blocked = list.len() >= self.max_failures;
+                if list.is_empty() {
+                    map.remove(key);
+                }
+                blocked
             }
             None => false,
         }
@@ -438,20 +485,24 @@ impl RateLimiter {
     pub fn record_failure(&self, key: &str) {
         let mut map = self.failures.lock().unwrap();
         let now = Instant::now();
-        // Ménage de temps en temps pour ne pas grossir indéfiniment.
-        if map.len() > 10_000 {
-            map.retain(|_, list| list.iter().any(|t| now.duration_since(*t) < self.window));
-        }
-        map.entry(key.to_owned()).or_default().push(now);
+        self.prune_locked(&mut map, now);
+        let list = map.entry(key.to_owned()).or_default();
+        list.retain(|t| now.duration_since(*t) < self.window);
+        list.push(now);
     }
 
     /// Pour limiter un débit d'actions (commentaires, messages) : renvoie
-    /// `false` si le quota est atteint, sinon compte l'action.
+    /// `false` si le quota est atteint, sinon compte l'action de manière atomique.
     pub fn try_acquire(&self, key: &str) -> bool {
-        if self.is_blocked(key) {
+        let mut map = self.failures.lock().unwrap();
+        let now = Instant::now();
+        self.prune_locked(&mut map, now);
+        let list = map.entry(key.to_owned()).or_default();
+        list.retain(|t| now.duration_since(*t) < self.window);
+        if list.len() >= self.max_failures {
             return false;
         }
-        self.record_failure(key);
+        list.push(now);
         true
     }
 

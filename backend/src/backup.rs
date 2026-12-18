@@ -17,15 +17,21 @@ pub async fn run_backup(db: &SqlitePool, dir: &Path, keep: usize) -> anyhow::Res
         .with_context(|| format!("cannot create {}", dir.display()))?;
     let name = format!("voyage-{}.sqlite", Utc::now().format("%Y%m%d-%H%M%S"));
     let target = dir.join(&name);
-    let tmp = dir.join(format!("{name}.tmp"));
-    let _ = tokio::fs::remove_file(&tmp).await;
+    let tmp = dir.join(format!("{name}.{}.tmp", uuid::Uuid::new_v4()));
 
-    sqlx::query("VACUUM INTO ?")
+    let res = sqlx::query("VACUUM INTO ?")
         .bind(tmp.to_string_lossy().into_owned())
         .execute(db)
         .await
-        .context("VACUUM INTO failed")?;
-    tokio::fs::rename(&tmp, &target).await?;
+        .context("VACUUM INTO failed");
+    if let Err(err) = res {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(err);
+    }
+    if let Err(err) = tokio::fs::rename(&tmp, &target).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(err.into());
+    }
 
     prune(dir, keep).await?;
     Ok(target)

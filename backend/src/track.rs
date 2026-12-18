@@ -446,7 +446,12 @@ impl PublicTrack {
 /// morceaux déjà recalés suivent les chemins (`paths`).
 pub fn build(points: &[RawPoint], zones: &[Zone], tz: Tz, paths: &Paths) -> PublicTrack {
     let cleaned = clean(points);
-    let distance_m = paths.length_m(&cleaned);
+    build_cleaned(&cleaned, zones, tz, paths)
+}
+
+/// Variante de [`build`] sur des points déjà nettoyés par [`clean`].
+pub fn build_cleaned(cleaned: &[RawPoint], zones: &[Zone], tz: Tz, paths: &Paths) -> PublicTrack {
+    let distance_m = paths.length_m(cleaned);
     let local_date = |p: &RawPoint| {
         tz.timestamp_millis_opt(p.recorded_at)
             .single()
@@ -459,7 +464,7 @@ pub fn build(points: &[RawPoint], zones: &[Zone], tz: Tz, paths: &Paths) -> Publ
     // Vrai si le point précédent était visible (hors zone floue).
     let mut connected = false;
 
-    for p in &cleaned {
+    for p in cleaned {
         if zones.iter().any(|z| z.contains(p.lat, p.lon)) {
             connected = false;
             continue;

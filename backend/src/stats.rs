@@ -114,15 +114,26 @@ pub struct Extra {
 
 /// `points` : positions brutes déjà limitées à la période publique, triées.
 pub fn compute(points: &[RawPoint], zones: &[Zone], tz: Tz, extra: Extra, paths: &Paths) -> Stats {
+    let cleaned = track::clean(points);
+    compute_cleaned(points, &cleaned, zones, tz, extra, paths)
+}
+
+/// Variante de [`compute`] réutilisant les points déjà nettoyés par [`track::clean`].
+pub fn compute_cleaned(
+    points: &[RawPoint],
+    cleaned: &[RawPoint],
+    zones: &[Zone],
+    tz: Tz,
+    extra: Extra,
+    paths: &Paths,
+) -> Stats {
     let date_of = |t: i64| local_date(t, tz);
     // Mesures assez précises : elles disent que le téléphone suivait bien.
-    let alive: Vec<i64> = points
+    let alive: Vec<&RawPoint> = points
         .iter()
         .filter(|p| p.lat.is_finite() && p.lon.is_finite())
         .filter(|p| p.accuracy.is_none_or(|a| a <= track::MAX_ACCURACY_M))
-        .map(|p| p.recorded_at)
         .collect();
-    let cleaned = track::clean(points);
     let hidden = |p: &RawPoint| zones.iter().any(|z| z.contains(p.lat, p.lon));
 
     // Département de chaque position nettoyée (None : zone floue ou étranger).
@@ -146,8 +157,8 @@ pub fn compute(points: &[RawPoint], zones: &[Zone], tz: Tz, extra: Extra, paths:
     }
     // Les jours sans déplacement comptent aussi : on prend toutes les
     // mesures, pas seulement les points gardés pour le tracé.
-    let first_date = alive.first().map(|&t| date_of(t));
-    let last_date = alive.last().map(|&t| date_of(t));
+    let first_date = alive.first().map(|p| date_of(p.recorded_at));
+    let last_date = alive.last().map(|p| date_of(p.recorded_at));
     let mut daily = Vec::new();
     if let (Some(a), Some(b)) = (first_date, last_date) {
         for d in a.iter_days().take_while(|d| *d <= b) {
@@ -172,11 +183,14 @@ pub fn compute(points: &[RawPoint], zones: &[Zone], tz: Tz, extra: Extra, paths:
             else {
                 continue;
             };
-            let before = alive.partition_point(|&t| t <= t3);
-            let awake_before = before > 0 && t3 - alive[before - 1] <= NIGHT_MAX_GAP_MS;
+            let before = alive.partition_point(|p| p.recorded_at <= t3);
+            let awake_before = before > 0 && t3 - alive[before - 1].recorded_at <= NIGHT_MAX_GAP_MS;
             let goes_on = before < alive.len();
+            // Si la dernière mesure réelle avant 3 h était dans une zone floue,
+            // on ne l'attribue pas au dernier point visible en bordure de zone.
+            let in_privacy_zone = before > 0 && hidden(alive[before - 1]);
             let at = cleaned.partition_point(|p| p.recorded_at <= t3);
-            if awake_before && goes_on && at > 0 {
+            if awake_before && goes_on && !in_privacy_zone && at > 0 {
                 nights.push((t3, at - 1));
             }
         }
@@ -340,7 +354,7 @@ pub fn compute(points: &[RawPoint], zones: &[Zone], tz: Tz, extra: Extra, paths:
         first_date: day_one,
         last_date,
         days,
-        distance_km: round1(paths.length_m(&cleaned) / 1000.0),
+        distance_km: round1(paths.length_m(cleaned) / 1000.0),
         posts: extra.posts,
         photos: extra.photos,
         videos: extra.videos,

@@ -27,6 +27,7 @@ use axum::http::HeaderValue;
 use axum::http::header::{REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS};
 use sqlx::SqlitePool;
 use tower_http::compression::CompressionLayer;
+use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
 use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
 
@@ -46,6 +47,8 @@ pub struct AppState {
     pub matcher: Arc<matching::Matcher>,
     /// Sérialise les écritures des vidéos envoyées par morceaux.
     pub upload_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Limite le décodage simultané d'images pour éviter les pics de mémoire.
+    pub photo_semaphore: Arc<tokio::sync::Semaphore>,
 }
 
 impl AppState {
@@ -55,17 +58,20 @@ impl AppState {
             matcher,
             db,
             config: Arc::new(config),
-            // 10 échecs par quart d'heure, par IP et par identifiant.
+            // 10 échecs par quart d'heure, par IP et couple (IP, identifiant).
             login_limiter: Arc::new(RateLimiter::new(10, Duration::from_secs(15 * 60))),
             // 20 commentaires ou messages par quart d'heure et par compte.
             action_limiter: Arc::new(RateLimiter::new(20, Duration::from_secs(15 * 60))),
             track_cache: Arc::new(TrackCache::default()),
             upload_lock: Arc::new(tokio::sync::Mutex::new(())),
+            photo_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
         }
     }
 }
 
 pub fn router(state: AppState) -> Router {
+    let compress = CompressionLayer::new()
+        .compress_when(DefaultPredicate::new().and(NotForContentType::new("video/")));
     Router::new()
         .nest(
             "/api/v1",
@@ -86,7 +92,7 @@ pub fn router(state: AppState) -> Router {
             REFERRER_POLICY,
             HeaderValue::from_static("strict-origin-when-cross-origin"),
         ))
-        .layer(CompressionLayer::new())
+        .layer(compress)
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }

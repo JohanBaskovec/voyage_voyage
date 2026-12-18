@@ -11,8 +11,8 @@
 //! Les morceaux contournent aussi la limite de 100 Mo par requête de
 //! Cloudflare.
 
-use std::io::Write;
-use std::path::PathBuf;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path as FsPath, PathBuf};
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
@@ -53,9 +53,9 @@ fn part_path(state: &AppState, client_id: &str) -> PathBuf {
     state.config.upload_dir().join(format!("{client_id}.part"))
 }
 
-fn received(state: &AppState, client_id: &str) -> u64 {
-    std::fs::metadata(part_path(state, client_id))
-        .map(|m| m.len())
+async fn received(path: PathBuf) -> u64 {
+    tokio::task::spawn_blocking(move || std::fs::metadata(path).map(|m| m.len()).unwrap_or(0))
+        .await
         .unwrap_or(0)
 }
 
@@ -75,7 +75,8 @@ async fn status_response(state: &AppState, client_id: &str) -> AppResult<Respons
             Json(json!({ "complete": true, "received": 0, "video": video })).into_response(),
         );
     }
-    Ok(Json(json!({ "complete": false, "received": received(state, client_id) })).into_response())
+    let n = received(part_path(state, client_id)).await;
+    Ok(Json(json!({ "complete": false, "received": n })).into_response())
 }
 
 async fn status(
@@ -104,7 +105,8 @@ async fn put_chunk(
     if photo_by_client_id(&state.db, &client_id).await?.is_some() {
         return status_response(&state, &client_id).await;
     }
-    let current = received(&state, &client_id);
+    let path = part_path(&state, &client_id);
+    let current = received(path.clone()).await;
     if q.offset != current {
         // Morceau déjà reçu, ou trou : l'appli reprend à partir de `received`.
         return Ok((
@@ -116,7 +118,6 @@ async fn put_chunk(
     if current + body.len() as u64 > MAX_VIDEO_BYTES {
         return Err(AppError::BadRequest("video too large".into()));
     }
-    let path = part_path(&state, &client_id);
     let dir = state.config.upload_dir();
     tokio::task::spawn_blocking(move || -> std::io::Result<()> {
         std::fs::create_dir_all(&dir)?;
@@ -138,12 +139,96 @@ struct FinishQuery {
 }
 
 /// Les fichiers MP4 commencent par une boîte « ftyp ».
-fn looks_like_mp4(path: &std::path::Path) -> bool {
+fn looks_like_mp4(path: &FsPath) -> bool {
     let mut header = [0u8; 8];
     std::fs::File::open(path)
-        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut header))
+        .and_then(|mut f| f.read_exact(&mut header))
         .is_ok()
         && &header[4..8] == b"ftyp"
+}
+
+/// Efface sur place les métadonnées (position GPS `©xyz`, modèle du téléphone,
+/// dates de création) d'un fichier MP4, sans déplacer aucun bloc de données :
+/// les boîtes `udta` et `meta` deviennent des boîtes `free` remplies de zéros
+/// et les horodatages `mvhd`/`tkhd`/`mdhd` sont mis à zéro.
+pub fn strip_mp4_metadata(path: &FsPath) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)?;
+    let len = file.metadata()?.len();
+    scrub_boxes(&mut file, 0, len, 0)
+}
+
+fn scrub_boxes(file: &mut std::fs::File, mut pos: u64, end: u64, depth: u8) -> std::io::Result<()> {
+    if depth > 8 {
+        return Ok(());
+    }
+    while pos + 8 <= end {
+        file.seek(SeekFrom::Start(pos))?;
+        let mut header = [0u8; 8];
+        if file.read_exact(&mut header).is_err() {
+            break;
+        }
+        let size32 = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+        let kind = [header[4], header[5], header[6], header[7]];
+        let (box_size, header_len) = match size32 {
+            0 => (end - pos, 8u64),
+            1 => {
+                if pos + 16 > end {
+                    break;
+                }
+                let mut ext = [0u8; 8];
+                file.read_exact(&mut ext)?;
+                (u64::from_be_bytes(ext), 16u64)
+            }
+            n => (u64::from(n), 8u64),
+        };
+        if box_size < header_len || pos + box_size > end {
+            break;
+        }
+        let body_start = pos + header_len;
+        let body_end = pos + box_size;
+
+        match &kind {
+            b"udta" | b"meta" => {
+                // Remplace la boîte par une boîte `free` de même taille, remplie de zéros.
+                file.seek(SeekFrom::Start(pos + 4))?;
+                file.write_all(b"free")?;
+                zero_range(file, body_start, body_end)?;
+            }
+            b"mvhd" | b"tkhd" | b"mdhd" => {
+                // FullBox : 1 octet version + 3 octets flags, puis creation_time & modification_time.
+                if body_start + 12 <= body_end {
+                    file.seek(SeekFrom::Start(body_start))?;
+                    let mut version = [0u8; 1];
+                    file.read_exact(&mut version)?;
+                    let ts_len: u64 = if version[0] == 1 { 16 } else { 8 };
+                    if body_start + 4 + ts_len <= body_end {
+                        zero_range(file, body_start + 4, body_start + 4 + ts_len)?;
+                    }
+                }
+            }
+            b"moov" | b"trak" | b"mdia" => {
+                scrub_boxes(file, body_start, body_end, depth + 1)?;
+            }
+            _ => {}
+        }
+        pos = body_end;
+    }
+    Ok(())
+}
+
+fn zero_range(file: &mut std::fs::File, start: u64, end: u64) -> std::io::Result<()> {
+    file.seek(SeekFrom::Start(start))?;
+    let zeros = [0u8; 8192];
+    let mut left = end - start;
+    while left > 0 {
+        let n = (left as usize).min(zeros.len());
+        file.write_all(&zeros[..n])?;
+        left -= n as u64;
+    }
+    Ok(())
 }
 
 async fn finish(
@@ -154,34 +239,60 @@ async fn finish(
     poster: Bytes,
 ) -> AppResult<Json<PhotoOut>> {
     check(&auth, &client_id)?;
+    // Décode l'image d'aperçu hors verrou d'upload pour ne pas bloquer les autres morceaux.
+    let processed = {
+        let _permit = state
+            .photo_semaphore
+            .acquire()
+            .await
+            .map_err(|e| anyhow::anyhow!("photo semaphore closed: {e}"))?;
+        tokio::task::spawn_blocking(move || photos::process(&poster))
+            .await?
+            .map_err(|InvalidImage(msg)| AppError::BadRequest(format!("poster: {msg}")))?
+    };
+
     let _guard = state.upload_lock.lock().await;
     if let Some(row) = photo_by_client_id(&state.db, &client_id).await? {
         return Ok(Json(row.into()));
     }
     let part = part_path(&state, &client_id);
-    if !part.exists() {
-        return Err(AppError::BadRequest("nothing uploaded".into()));
+    let check_part = part.clone();
+    let valid_part = tokio::task::spawn_blocking(move || -> Result<(), &'static str> {
+        if !check_part.exists() {
+            return Err("nothing uploaded");
+        }
+        if !looks_like_mp4(&check_part) {
+            let _ = std::fs::remove_file(&check_part);
+            return Err("not an MP4 video");
+        }
+        Ok(())
+    })
+    .await?;
+    if let Err(msg) = valid_part {
+        return Err(AppError::BadRequest(msg.into()));
     }
-    if !looks_like_mp4(&part) {
-        let _ = std::fs::remove_file(&part);
-        return Err(AppError::BadRequest("not an MP4 video".into()));
-    }
-    let processed = tokio::task::spawn_blocking(move || photos::process(&poster))
-        .await?
-        .map_err(|InvalidImage(msg)| AppError::BadRequest(format!("poster: {msg}")))?;
+
     let (width, height) = (processed.width, processed.height);
     let name = photos::random_name()?;
     let dir = state.config.media_dir();
     {
         let (dir, name, part) = (dir.clone(), name.clone(), part.clone());
         tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+            if let Err(err) = strip_mp4_metadata(&part) {
+                tracing::warn!("mp4 metadata scrub skipped: {err}");
+            }
             photos::save(&dir, &name, &processed)?;
-            std::fs::rename(&part, photos::video_path(&dir, &name))?;
+            let dest = photos::video_path(&dir, &name);
+            if let Err(err) = std::fs::rename(&part, &dest) {
+                photos::remove(&dir, &name);
+                return Err(err.into());
+            }
             Ok(())
         })
         .await??;
     }
-    sqlx::query(
+
+    let insert = sqlx::query(
         "INSERT INTO photos (client_id, user_id, kind, duration_ms, file, width, height, created_at)
          VALUES (?, ?, 'video', ?, ?, ?, ?, ?)",
     )
@@ -193,7 +304,18 @@ async fn finish(
     .bind(i64::from(height))
     .bind(now_ms())
     .execute(&state.db)
-    .await?;
+    .await;
+    if let Err(err) = insert {
+        // Si l'insertion SQLite échoue, on remet .part en place et on nettoie les fichiers créés.
+        let (dir, name, part) = (dir.clone(), name.clone(), part.clone());
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = std::fs::rename(photos::video_path(&dir, &name), &part);
+            photos::remove(&dir, &name);
+        })
+        .await;
+        return Err(err.into());
+    }
+
     tracing::info!(user = auth.user.username, file = name, "video received");
     let row = photo_by_client_id(&state.db, &client_id)
         .await?
@@ -202,7 +324,7 @@ async fn finish(
 }
 
 /// Efface les envois de vidéo abandonnés depuis plus d'une semaine.
-pub fn cleanup_stale_uploads(dir: &std::path::Path) -> usize {
+pub fn cleanup_stale_uploads(dir: &FsPath) -> usize {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
     };
@@ -216,4 +338,50 @@ pub fn cleanup_stale_uploads(dir: &std::path::Path) -> usize {
         })
         .filter(|e| std::fs::remove_file(e.path()).is_ok())
         .count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mp4_box(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut out = ((8 + payload.len()) as u32).to_be_bytes().to_vec();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(payload);
+        out
+    }
+
+    #[test]
+    fn strip_mp4_metadata_removes_gps_and_timestamps_in_place() {
+        let dir = std::env::temp_dir().join(format!("voyage-mp4-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("clip.mp4");
+
+        let mut mvhd = vec![0u8; 24];
+        mvhd[4..8].copy_from_slice(&0x12345678u32.to_be_bytes());
+        mvhd[8..12].copy_from_slice(&0x87654321u32.to_be_bytes());
+        let gps = b"\x00\x00\x00\x18\xa9xyz+48.8566+002.3522/";
+        let udta = mp4_box(b"udta", gps);
+        let meta = mp4_box(b"meta", b"secret-phone-model");
+        let mut moov_body = mp4_box(b"mvhd", &mvhd);
+        moov_body.extend_from_slice(&udta);
+        moov_body.extend_from_slice(&meta);
+        let mut mp4 = mp4_box(b"ftyp", b"isom\x00\x00\x02\x00");
+        mp4.extend_from_slice(&mp4_box(b"moov", &moov_body));
+        mp4.extend_from_slice(&mp4_box(b"mdat", b"video-frames-stay-intact"));
+        let orig_len = mp4.len();
+        std::fs::write(&path, &mp4).unwrap();
+
+        strip_mp4_metadata(&path).unwrap();
+        let after = std::fs::read(&path).unwrap();
+        assert_eq!(after.len(), orig_len);
+        assert!(looks_like_mp4(&path));
+        assert!(!after.windows(8).any(|w| w == b"+48.8566"));
+        assert!(!after.windows(18).any(|w| w == b"secret-phone-model"));
+        assert!(after.windows(24).any(|w| w == b"video-frames-stay-intact"));
+        // Les horodatages mvhd ont été remis à zéro.
+        let mvhd_pos = after.windows(4).position(|w| w == b"mvhd").unwrap();
+        assert_eq!(&after[mvhd_pos + 8..mvhd_pos + 16], &[0u8; 8]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

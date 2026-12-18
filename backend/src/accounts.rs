@@ -68,9 +68,14 @@ fn session_cookie(state: &AppState, token: &str) -> HeaderValue {
     .expect("valid cookie")
 }
 
-fn clear_cookie() -> HeaderValue {
+fn clear_cookie(state: &AppState) -> HeaderValue {
+    let secure = if state.config.base_url.starts_with("https://") {
+        "; Secure"
+    } else {
+        ""
+    };
     HeaderValue::from_str(&format!(
-        "{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+        "{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{secure}"
     ))
     .expect("valid cookie")
 }
@@ -146,18 +151,19 @@ async fn web_login(
 ) -> AppResult<Response> {
     require_same_origin(&state, &headers)?;
     let username = req.username.trim();
-    let ip_key = format!("ip:{}", ip.map(|i| i.to_string()).unwrap_or_default());
-    let user_key = format!("user:{}", username.to_lowercase());
-    if state.login_limiter.is_blocked(&ip_key) || state.login_limiter.is_blocked(&user_key) {
+    let ip_str = ip.map(|i| i.to_string()).unwrap_or_default();
+    let ip_key = format!("ip:{ip_str}");
+    let pair_key = format!("ip_user:{ip_str}:{}", username.to_lowercase());
+    if state.login_limiter.is_blocked(&ip_key) || state.login_limiter.is_blocked(&pair_key) {
         return Err(AppError::TooManyRequests);
     }
     let Some(user) = auth::check_credentials(&state.db, username, &req.password).await? else {
         state.login_limiter.record_failure(&ip_key);
-        state.login_limiter.record_failure(&user_key);
+        state.login_limiter.record_failure(&pair_key);
         tracing::warn!(?ip, username, "failed web login");
         return Err(AppError::Unauthorized);
     };
-    state.login_limiter.reset(&user_key);
+    state.login_limiter.reset(&pair_key);
     tracing::info!(username = user.username, "web login");
     start_session(&state, &headers, user).await
 }
@@ -168,7 +174,7 @@ async fn web_logout(State(state): State<AppState>, auth: AuthUser) -> AppResult<
         .bind(auth.device_id)
         .execute(&state.db)
         .await?;
-    Ok(([(SET_COOKIE, clear_cookie())], StatusCode::NO_CONTENT).into_response())
+    Ok(([(SET_COOKIE, clear_cookie(&state))], StatusCode::NO_CONTENT).into_response())
 }
 
 /// Qui est connecté sur le site (jamais d'erreur 401 : `user` vaut null).
@@ -277,60 +283,92 @@ async fn join(
         return Err(bad("weak_password"));
     }
 
-    let user_id = match inv.user_id {
+    let new_account = if inv.user_id.is_none() {
+        let username = req.username.trim().to_owned();
+        if auth::validate_username(&username).is_err() {
+            return Err(bad("invalid_username"));
+        }
+        let display_name =
+            auth::clean_display_name(&req.display_name).ok_or(bad("invalid_display_name"))?;
+        Some((username, display_name))
+    } else {
+        None
+    };
+
+    // Hache le mot de passe avant la transaction pour ne pas bloquer SQLite.
+    let password = req.password.clone();
+    let hash = tokio::task::spawn_blocking(move || auth::hash_password(&password))
+        .await
+        .map_err(anyhow::Error::from)??;
+
+    // Transaction atomique : revérifie l'invitation, met à jour ou crée le compte,
+    // puis marque le lien utilisé. Si un double clic ou une révocation a lieu
+    // pendant le hachage, rien n'est modifié.
+    let now = now_ms();
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let current: Option<(i64, Option<i64>)> = sqlx::query_as(
+        "SELECT i.id, i.user_id
+         FROM invitations i LEFT JOIN users u ON u.id = i.user_id
+         WHERE i.id = ? AND i.used_at IS NULL AND i.revoked_at IS NULL
+           AND i.expires_at > ? AND (i.user_id IS NULL OR u.disabled_at IS NULL)",
+    )
+    .bind(inv.id)
+    .bind(now)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((inv_id, inv_user_id)) = current else {
+        return Err(AppError::NotFound);
+    };
+
+    let user_id = match inv_user_id {
         // Nouveau mot de passe pour un compte existant.
         Some(user_id) => {
-            let username = inv.username.clone().unwrap_or_default();
-            auth::set_password(&state.db, &username, &req.password).await?;
+            sqlx::query("UPDATE users SET password_hash = ? WHERE id = ?")
+                .bind(&hash)
+                .bind(user_id)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query(
+                "UPDATE devices SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+            )
+            .bind(now)
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await?;
             user_id
         }
         // Création d'un compte invité.
         None => {
-            let username = req.username.trim();
-            if auth::validate_username(username).is_err() {
-                return Err(bad("invalid_username"));
-            }
-            let display_name =
-                auth::clean_display_name(&req.display_name).ok_or(bad("invalid_display_name"))?;
-            let taken: bool =
-                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE username = ?)")
-                    .bind(username)
-                    .fetch_one(&state.db)
-                    .await?;
-            if taken {
-                return Err(bad("username_taken"));
-            }
-            auth::create_user(
-                &state.db,
-                username,
-                &display_name,
-                &req.password,
-                Role::Visitor,
+            let (username, display_name) =
+                new_account.ok_or_else(|| anyhow::anyhow!("missing account fields"))?;
+            let inserted = sqlx::query_scalar(
+                "INSERT INTO users (username, display_name, password_hash, role, created_at)
+                 VALUES (?, ?, ?, ?, ?) RETURNING id",
             )
-            .await?
+            .bind(&username)
+            .bind(&display_name)
+            .bind(&hash)
+            .bind(Role::Visitor.as_str())
+            .bind(now)
+            .fetch_one(&mut *tx)
+            .await;
+            match inserted {
+                Ok(id) => id,
+                Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
+                    return Err(bad("username_taken"));
+                }
+                Err(e) => return Err(e.into()),
+            }
         }
     };
 
-    // Usage unique : la condition used_at IS NULL évite qu'un double clic
-    // crée deux comptes avec le même lien.
-    let used = sqlx::query(
-        "UPDATE invitations SET used_at = ?, used_by = ? WHERE id = ? AND used_at IS NULL",
-    )
-    .bind(now_ms())
-    .bind(user_id)
-    .bind(inv.id)
-    .execute(&state.db)
-    .await?
-    .rows_affected();
-    if used == 0 {
-        if inv.user_id.is_none() {
-            sqlx::query("DELETE FROM users WHERE id = ?")
-                .bind(user_id)
-                .execute(&state.db)
-                .await?;
-        }
-        return Err(AppError::NotFound);
-    }
+    sqlx::query("UPDATE invitations SET used_at = ?, used_by = ? WHERE id = ?")
+        .bind(now)
+        .bind(user_id)
+        .bind(inv_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
 
     let user: User =
         sqlx::query_as("SELECT id, username, display_name, role FROM users WHERE id = ?")
@@ -339,7 +377,7 @@ async fn join(
             .await?;
     tracing::info!(
         username = user.username,
-        kind = if inv.user_id.is_some() {
+        kind = if inv_user_id.is_some() {
             "reset"
         } else {
             "invite"
@@ -397,7 +435,7 @@ async fn change_password(
     headers: HeaderMap,
     Json(req): Json<PasswordIn>,
 ) -> AppResult<Response> {
-    let key = format!("user:{}", auth.user.username.to_lowercase());
+    let key = format!("pwd:{}", auth.user.id);
     if state.login_limiter.is_blocked(&key) {
         return Err(AppError::TooManyRequests);
     }
@@ -408,6 +446,7 @@ async fn change_password(
         state.login_limiter.record_failure(&key);
         return Err(bad("wrong_password"));
     }
+    state.login_limiter.reset(&key);
     if auth::validate_password(&req.new).is_err() {
         return Err(bad("weak_password"));
     }
@@ -427,13 +466,19 @@ async fn delete_account(
     Json(req): Json<DeleteAccountIn>,
 ) -> AppResult<Response> {
     auth.require_visitor()?;
+    let key = format!("pwd:{}", auth.user.id);
+    if state.login_limiter.is_blocked(&key) {
+        return Err(AppError::TooManyRequests);
+    }
     if auth::check_credentials(&state.db, &auth.user.username, &req.password)
         .await?
         .is_none()
     {
+        state.login_limiter.record_failure(&key);
         return Err(bad("wrong_password"));
     }
-    let mut tx = state.db.begin().await?;
+    state.login_limiter.reset(&key);
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query("UPDATE invitations SET used_by = NULL WHERE used_by = ?")
         .bind(auth.user.id)
         .execute(&mut *tx)
@@ -447,7 +492,7 @@ async fn delete_account(
         username = auth.user.username,
         "visitor deleted their account"
     );
-    Ok(([(SET_COOKIE, clear_cookie())], StatusCode::NO_CONTENT).into_response())
+    Ok(([(SET_COOKIE, clear_cookie(&state))], StatusCode::NO_CONTENT).into_response())
 }
 
 // ---------------------------------------------------------------------------

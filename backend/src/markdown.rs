@@ -19,9 +19,18 @@ fn safe_url(url: &str) -> bool {
 }
 
 pub fn to_html(markdown: &str) -> String {
+    let mut in_code_block = false;
     let events: Vec<Event> = Parser::new_ext(markdown, options())
         .map(|event| match event {
             Event::Html(text) | Event::InlineHtml(text) => Event::Text(text),
+            Event::Start(Tag::CodeBlock(_)) => {
+                in_code_block = true;
+                event
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                in_code_block = false;
+                event
+            }
             Event::Start(Tag::Link {
                 link_type,
                 dest_url,
@@ -53,7 +62,7 @@ pub fn to_html(markdown: &str) -> String {
                 id,
             }),
             Event::End(TagEnd::Image) => Event::End(TagEnd::Link),
-            Event::Text(text) => Event::Text(CowStr::from(french_spacing(&text))),
+            Event::Text(text) if !in_code_block => Event::Text(CowStr::from(french_spacing(&text))),
             other => other,
         })
         .collect();
@@ -117,9 +126,9 @@ fn lone_youtube_link(inner: &[Event]) -> Option<String> {
         [Event::Text(t)] => t.trim().to_owned(),
         [
             Event::Start(Tag::Link { dest_url, .. }),
-            ..,
+            middle @ ..,
             Event::End(TagEnd::Link),
-        ] => dest_url.to_string(),
+        ] if !middle.iter().any(|e| matches!(e, Event::End(TagEnd::Link))) => dest_url.to_string(),
         _ => return None,
     };
     youtube_id(&text)
@@ -183,7 +192,7 @@ pub fn excerpt(markdown: &str, max_chars: usize) -> String {
     }
     let cut: String = text.chars().take(max_chars).collect();
     let cut = match cut.rfind(' ') {
-        Some(i) if i > max_chars / 2 => &cut[..i],
+        Some(i) if cut[..i].chars().count() > max_chars / 2 => &cut[..i],
         _ => &cut,
     };
     format!("{}…", cut.trim_end_matches([',', ';', ':', '.', ' ']))
@@ -249,6 +258,10 @@ mod tests {
             youtube_id("https://youtube.com.evil.example/watch?v=dQw4w9WgXcQ"),
             None
         );
+        // Paragraphe contenant un lien YouTube suivi de texte et d'un autre lien : ne rien avaler.
+        let multi = to_html("[vidéo](https://youtu.be/dQw4w9WgXcQ) puis [OSM](https://osm.org)");
+        assert!(!multi.contains("class=\"yt\""), "{multi}");
+        assert!(multi.contains("puis") && multi.contains("OSM"), "{multi}");
     }
 
     #[test]
@@ -260,6 +273,10 @@ mod tests {
         );
         // Une adresse ou une heure n'est pas touchée.
         assert!(to_html("https://a.fr à 14:30").contains("https://a.fr à 14:30"));
+        // Les blocs de code ne reçoivent pas d'espace fine insécable.
+        let code = to_html("```\nlet x : i32 = 1;\n```");
+        assert!(code.contains("let x : i32 = 1;"), "{code}");
+        assert!(!code.contains('\u{202F}'), "{code}");
     }
 
     #[test]
@@ -278,5 +295,8 @@ mod tests {
         let e = excerpt(&long, 30);
         assert!(e.ends_with('…'));
         assert!(e.chars().count() <= 31);
+        // Caractères accentués (multi-octets UTF-8) : le seuil porte sur les caractères, pas les octets.
+        assert_eq!(excerpt("éééé éééééééééééééé", 12), "éééé ééééééé…");
+        assert_eq!(excerpt("ééééééé éééééééééé", 12), "ééééééé…");
     }
 }

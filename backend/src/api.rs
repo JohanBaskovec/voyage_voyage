@@ -51,19 +51,20 @@ async fn login(
     Json(req): Json<LoginRequest>,
 ) -> AppResult<Json<LoginResponse>> {
     let username = req.username.trim();
-    let ip_key = format!("ip:{}", ip.map(|i| i.to_string()).unwrap_or_default());
-    let user_key = format!("user:{}", username.to_lowercase());
-    if state.login_limiter.is_blocked(&ip_key) || state.login_limiter.is_blocked(&user_key) {
+    let ip_str = ip.map(|i| i.to_string()).unwrap_or_default();
+    let ip_key = format!("ip:{ip_str}");
+    let pair_key = format!("ip_user:{ip_str}:{}", username.to_lowercase());
+    if state.login_limiter.is_blocked(&ip_key) || state.login_limiter.is_blocked(&pair_key) {
         return Err(AppError::TooManyRequests);
     }
 
     let Some(user) = auth::check_credentials(&state.db, username, &req.password).await? else {
         state.login_limiter.record_failure(&ip_key);
-        state.login_limiter.record_failure(&user_key);
+        state.login_limiter.record_failure(&pair_key);
         tracing::warn!(?ip, username, "failed login");
         return Err(AppError::Unauthorized);
     };
-    state.login_limiter.reset(&user_key);
+    state.login_limiter.reset(&pair_key);
 
     let device_name: String = req.device_name.trim().chars().take(64).collect();
     let device_name = if device_name.is_empty() {

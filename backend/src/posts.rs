@@ -150,9 +150,16 @@ async fn upload_photo(
         return Err(AppError::BadRequest("empty body".into()));
     }
 
-    let processed = tokio::task::spawn_blocking(move || photos::process(&body))
-        .await?
-        .map_err(|InvalidImage(msg)| AppError::BadRequest(msg))?;
+    let processed = {
+        let _permit = state
+            .photo_semaphore
+            .acquire()
+            .await
+            .map_err(|e| anyhow::anyhow!("photo semaphore closed: {e}"))?;
+        tokio::task::spawn_blocking(move || photos::process(&body))
+            .await?
+            .map_err(|InvalidImage(msg)| AppError::BadRequest(msg))?
+    };
     let (width, height) = (processed.width, processed.height);
     let name = photos::random_name()?;
     let dir = state.config.media_dir();
@@ -177,7 +184,8 @@ async fn upload_photo(
     .await?;
     if inserted.rows_affected() == 0 {
         // Envoi simultané du même fichier : on garde le premier.
-        photos::remove(&dir, &name);
+        let (dir, name) = (dir.clone(), name.clone());
+        let _ = tokio::task::spawn_blocking(move || photos::remove(&dir, &name)).await;
     } else {
         tracing::info!(user = auth.user.username, file = name, "photo received");
     }
@@ -371,7 +379,7 @@ async fn upsert_post(
     auth.require_author()?;
     validate_post(&p).map_err(AppError::BadRequest)?;
     let now = now_ms();
-    let mut tx = state.db.begin().await?;
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
 
     let existing: Option<i64> = sqlx::query_scalar("SELECT id FROM posts WHERE client_id = ?")
         .bind(&p.client_id)
@@ -437,6 +445,7 @@ async fn upsert_post(
         }
     }
     tx.commit().await?;
+    state.track_cache.clear();
     tracing::info!(user = auth.user.username, id, "post saved");
 
     let row: PostRow = sqlx::query_as(sqlx::AssertSqlSafe(format!("{POST_SELECT} WHERE p.id = ?")))
@@ -460,6 +469,7 @@ async fn delete_post(
     if deleted.rows_affected() == 0 {
         return Err(AppError::NotFound);
     }
+    state.track_cache.clear();
     tracing::info!(user = auth.user.username, id, "post deleted");
     // Ses photos, détachées, seront effacées par le nettoyage quotidien.
     Ok(StatusCode::NO_CONTENT)
@@ -474,14 +484,19 @@ pub async fn cleanup_orphan_photos(db: &SqlitePool, media_dir: &Path) -> anyhow:
             .bind(cutoff)
             .fetch_all(db)
             .await?;
-    for (id, file) in &orphans {
-        sqlx::query("DELETE FROM photos WHERE id = ? AND post_id IS NULL")
+    let mut removed = 0;
+    for (id, file) in orphans {
+        let deleted = sqlx::query("DELETE FROM photos WHERE id = ? AND post_id IS NULL")
             .bind(id)
             .execute(db)
             .await?;
-        photos::remove(media_dir, file);
+        if deleted.rows_affected() > 0 {
+            let dir = media_dir.to_path_buf();
+            tokio::task::spawn_blocking(move || photos::remove(&dir, &file)).await?;
+            removed += 1;
+        }
     }
-    Ok(orphans.len())
+    Ok(removed)
 }
 
 // ---------------------------------------------------------------------------
