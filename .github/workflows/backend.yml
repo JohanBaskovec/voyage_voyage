@@ -11,6 +11,9 @@ on:
     paths: ["backend/**", "e2e/**", ".github/workflows/backend.yml"]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   test-and-build:
     runs-on: ubuntu-latest

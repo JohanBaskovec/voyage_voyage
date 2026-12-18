@@ -105,7 +105,12 @@
   // Page d'où l'on vient (après connexion) : un chemin local uniquement.
   function nextUrl() {
     var next = new URLSearchParams(location.search).get('next');
-    if (next && next.charAt(0) === '/' && next.charAt(1) !== '/' && next.indexOf('\\') < 0) return next;
+    if (next) {
+      try {
+        var u = new URL(next, location.origin);
+        if (u.origin === location.origin) return u.pathname + u.search + u.hash;
+      } catch (e) {}
+    }
     return '/' + lang + '/';
   }
 
@@ -283,10 +288,21 @@
     var passwordForm = document.getElementById('password-form');
     var deleteForm = document.getElementById('delete-form');
 
+    var accountInfo = null;
+    function renderSummary() {
+      if (!accountInfo) return;
+      document.getElementById('account-summary').textContent =
+        accountInfo.display_name + ' · ' + accountInfo.username + ' · ' + T.member_since + ' ' + formatDate(accountInfo.created_at);
+    }
+
     withSession(function () {
       api('GET', '/api/v1/account').then(function (a) {
-        document.getElementById('account-summary').textContent =
-          a.user.display_name + ' · ' + a.user.username + ' · ' + T.member_since + ' ' + formatDate(a.created_at);
+        accountInfo = {
+          display_name: a.user.display_name,
+          username: a.user.username,
+          created_at: a.created_at
+        };
+        renderSummary();
         profileForm.elements.display_name.value = a.user.display_name;
         passwordForm.elements.username.value = a.user.username;
         document.getElementById('delete-section').hidden = a.is_author;
@@ -298,6 +314,10 @@
     onSubmit(profileForm, function (v) {
       return api('POST', '/api/v1/account/profile', v).then(function (r) {
         profileForm.elements.display_name.value = r.display_name;
+        if (accountInfo) {
+          accountInfo.display_name = r.display_name;
+          renderSummary();
+        }
         showOk(profileForm, T.saved);
       });
     });

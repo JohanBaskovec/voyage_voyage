@@ -10,6 +10,9 @@ on:
             "backend/src/**", "backend/migrations/**", "backend/Cargo.*", "e2e/start-server.sh"]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest

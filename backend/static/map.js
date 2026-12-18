@@ -59,7 +59,7 @@
       var postFeatures = r[1];
       postFeatures.forEach(function (f) { bounds.extend(f.geometry.coordinates); });
       if (!r[0] && !postFeatures.length) {
-        showMessage(T.empty);
+        if (!stats || !stats.first_date) showMessage(T.empty);
         return;
       }
       if (initialPost) {
@@ -69,7 +69,7 @@
           return;
         }
       }
-      if (!bounds.isEmpty()) {
+      if (!depsShown && !bounds.isEmpty()) {
         map.fitBounds(bounds, { padding: mapPadding(), maxZoom: 11, duration: 0 });
       }
     });
@@ -172,7 +172,11 @@
       source: 'posts',
       paint: { 'circle-radius': 0, 'circle-opacity': 0 }
     });
-    map.on('render', syncMarkers);
+    map.on('sourcedata', function (e) {
+      if (e.sourceId === 'posts' && e.isSourceLoaded) syncMarkers();
+    });
+    map.on('moveend', syncMarkers);
+    map.on('zoomend', syncMarkers);
     syncMarkers();
     return features;
   }
@@ -655,7 +659,7 @@
     if (!data.first_date) return;
     trackPromise.then(function (t) {
       trackDays = t.features.filter(function (f) { return f.properties.kind === 'day'; });
-    });
+    }, function () {});
     document.getElementById('card-actions').hidden = false;
     document.getElementById('view-route').addEventListener('click', function () { setView(false); });
     document.getElementById('view-deps').addEventListener('click', function () { setView(true); });
@@ -666,7 +670,7 @@
 
   // Carte des départements -------------------------------------------------
 
-  function setView(deps) {
+  function setView(deps, skipFit) {
     depsShown = deps;
     document.getElementById('view-route').setAttribute('aria-pressed', String(!deps));
     document.getElementById('view-deps').setAttribute('aria-pressed', String(deps));
@@ -677,8 +681,8 @@
       loadDeps().then(function () {
         if (!depsShown) return;
         ['deps-fill', 'deps-line'].forEach(function (id) { map.setLayoutProperty(id, 'visibility', 'visible'); });
-        fitDeps(stats.departements.list.map(function (d) { return d.code; }));
-      });
+        if (!skipFit) fitDeps(stats.departements.list.map(function (d) { return d.code; }));
+      }, function () {});
     } else if (depsLoaded && map.getLayer('deps-fill')) {
       ['deps-fill', 'deps-line'].forEach(function (id) { map.setLayoutProperty(id, 'visibility', 'none'); });
       if (depPopup) depPopup.remove();
@@ -723,6 +727,9 @@
       });
       map.on('mouseenter', 'deps-fill', function () { map.getCanvas().style.cursor = 'pointer'; });
       map.on('mouseleave', 'deps-fill', function () { map.getCanvas().style.cursor = ''; });
+    }, function (err) {
+      depsLoaded = null;
+      throw err;
     });
     return depsLoaded;
   }
@@ -831,11 +838,11 @@
         b.title = v.nights ? nights(v.nights) : daysText(v.days);
         b.addEventListener('click', function () {
           revealMap();
-          setView(true);
+          setView(true, true);
           loadDeps().then(function () {
             fitDeps([v.code]);
             showDepPopup(v.code);
-          });
+          }, function () {});
         });
         group.appendChild(b);
         if (i < items.length - 1) group.appendChild(document.createTextNode(', '));
@@ -953,16 +960,26 @@
   function showPlace(p, label) {
     if (depsShown) setView(false);
     revealMap();
-    if (placeMarker) placeMarker.remove();
-    var box = el('div');
-    box.appendChild(el('strong', '', label));
-    box.appendChild(el('span', '', placeText(p)));
-    placeMarker = new maplibregl.Marker({ color: '#1f2a30', scale: 0.8 })
-      .setLngLat([p.lon, p.lat])
-      .setPopup(new maplibregl.Popup({ offset: 24, closeButton: false }).setDOMContent(box))
-      .addTo(map)
-      .togglePopup();
-    map.easeTo({ center: [p.lon, p.lat], zoom: Math.max(map.getZoom(), 9), padding: mapPadding(), duration: 600 });
+    mapReady.then(function () {
+      if (placeMarker) placeMarker.remove();
+      var box = el('div');
+      box.appendChild(el('strong', '', label));
+      box.appendChild(el('span', '', placeText(p)));
+      var popup = new maplibregl.Popup({ offset: 24, closeButton: false }).setDOMContent(box);
+      var marker = new maplibregl.Marker({ color: '#1f2a30', scale: 0.8 })
+        .setLngLat([p.lon, p.lat])
+        .setPopup(popup)
+        .addTo(map);
+      popup.on('close', function () {
+        if (placeMarker === marker) {
+          marker.remove();
+          placeMarker = null;
+        }
+      });
+      placeMarker = marker;
+      marker.togglePopup();
+      map.easeTo({ center: [p.lon, p.lat], zoom: Math.max(map.getZoom(), 9), padding: mapPadding(), duration: 600 });
+    });
   }
 
   function placeText(p) {

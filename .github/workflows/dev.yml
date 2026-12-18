@@ -20,13 +20,11 @@ concurrency: # seul le dernier commit compte
   cancel-in-progress: true
 
 jobs:
-  build:
+  test-e2e:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 30
     permissions:
       contents: read
-      id-token: write # pour la preuve ci-dessous
-      attestations: write
     defaults:
       run:
         working-directory: backend
@@ -38,8 +36,6 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component clippy,rustfmt
           rustup default stable
-          rustup target add x86_64-unknown-linux-musl
-          sudo apt-get update && sudo apt-get install -y musl-tools
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       # Valhalla pour les tests du tracé sur les chemins (tests/matching.rs).
@@ -48,7 +44,7 @@ jobs:
       - run: cargo test
       # Tests du site dans un vrai navigateur, contre un serveur de test.
       - run: cargo build
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
@@ -65,6 +61,28 @@ jobs:
           name: rapport-tests-site
           path: e2e/playwright-report
           retention-days: 14
+
+  build:
+    needs: test-e2e
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write # pour la preuve ci-dessous
+      attestations: write
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add x86_64-unknown-linux-musl
+          sudo apt-get update && sudo apt-get install -y musl-tools
       # Programme statique : il tourne sur n'importe quel Linux x86_64.
       - run: cargo build --release --target x86_64-unknown-linux-musl
       - run: tar -czf ../build.tar.gz -C target/x86_64-unknown-linux-musl/release voyage
