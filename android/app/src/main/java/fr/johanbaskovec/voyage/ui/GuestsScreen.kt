@@ -24,7 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,10 +48,12 @@ class GuestsActions(
 @Composable
 fun GuestsScreen(state: GuestsState, actions: GuestsActions, modifier: Modifier = Modifier) {
     LaunchedEffect(Unit) { actions.onLoad() }
-    var inviting by remember { mutableStateOf(false) }
-    var toRevoke by remember { mutableStateOf<InvitationDto?>(null) }
-    var toBlock by remember { mutableStateOf<VisitorDto?>(null) }
+    var inviting by rememberSaveable { mutableStateOf(false) }
+    var toRevokeId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var toBlockId by rememberSaveable { mutableStateOf<Long?>(null) }
     val pending = state.invitations.filter { it.status == "pending" }
+    val toRevoke = toRevokeId?.let { id -> pending.find { it.id == id } }
+    val toBlock = toBlockId?.let { id -> state.visitors.find { it.id == id } }
 
     LazyColumn(
         modifier.fillMaxSize(),
@@ -67,17 +69,24 @@ fun GuestsScreen(state: GuestsState, actions: GuestsActions, modifier: Modifier 
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(vertical = 12.dp),
             )
-            Button(onClick = { inviting = true }, modifier = Modifier.fillMaxWidth()) { Text("Inviter quelqu'un") }
-            if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 12.dp))
+            Button(
+                onClick = { inviting = true },
+                enabled = !state.busy,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Inviter quelqu'un") }
+            if (state.loading || state.busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 12.dp))
             state.error?.let {
-                Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                    Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
+                    TextButton(onClick = actions.onLoad) { Text("Réessayer") }
+                }
             }
         }
 
         if (pending.isNotEmpty()) {
             item { SectionTitle("Invitations en attente") }
             items(pending, key = { "i${it.id}" }) { inv ->
-                InvitationRow(inv, onRevoke = { toRevoke = inv })
+                InvitationRow(inv, busy = state.busy, onRevoke = { toRevokeId = inv.id })
             }
         }
 
@@ -85,8 +94,9 @@ fun GuestsScreen(state: GuestsState, actions: GuestsActions, modifier: Modifier 
         items(state.visitors, key = { "v${it.id}" }) { v ->
             VisitorRow(
                 v,
+                busy = state.busy,
                 onPasswordLink = { actions.onPasswordLink(v) },
-                onBlock = { if (v.disabledAt == null) toBlock = v else actions.onSetBlocked(v.id, false) },
+                onBlock = { if (v.disabledAt == null) toBlockId = v.id else actions.onSetBlocked(v.id, false) },
             )
         }
     }
@@ -100,22 +110,22 @@ fun GuestsScreen(state: GuestsState, actions: GuestsActions, modifier: Modifier 
 
     toRevoke?.let { inv ->
         AlertDialog(
-            onDismissRequest = { toRevoke = null },
+            onDismissRequest = { toRevokeId = null },
             title = { Text("Annuler cette invitation ?") },
             text = { Text("Le lien ne fonctionnera plus. Vous pourrez en créer un autre.") },
             confirmButton = {
                 TextButton(onClick = {
                     actions.onRevokeInvitation(inv.id)
-                    toRevoke = null
+                    toRevokeId = null
                 }) { Text("Annuler l'invitation") }
             },
-            dismissButton = { TextButton(onClick = { toRevoke = null }) { Text("Garder") } },
+            dismissButton = { TextButton(onClick = { toRevokeId = null }) { Text("Garder") } },
         )
     }
 
     toBlock?.let { v ->
         AlertDialog(
-            onDismissRequest = { toBlock = null },
+            onDismissRequest = { toBlockId = null },
             title = { Text("Bloquer ${v.displayName} ?") },
             text = {
                 Text(
@@ -126,10 +136,10 @@ fun GuestsScreen(state: GuestsState, actions: GuestsActions, modifier: Modifier 
             confirmButton = {
                 TextButton(onClick = {
                     actions.onSetBlocked(v.id, true)
-                    toBlock = null
+                    toBlockId = null
                 }) { Text("Bloquer") }
             },
-            dismissButton = { TextButton(onClick = { toBlock = null }) { Text("Annuler") } },
+            dismissButton = { TextButton(onClick = { toBlockId = null }) { Text("Annuler") } },
         )
     }
 }
@@ -140,7 +150,7 @@ private fun SectionTitle(text: String) {
 }
 
 @Composable
-private fun InvitationRow(inv: InvitationDto, onRevoke: () -> Unit) {
+private fun InvitationRow(inv: InvitationDto, busy: Boolean, onRevoke: () -> Unit) {
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
         Row(Modifier.padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -151,13 +161,13 @@ private fun InvitationRow(inv: InvitationDto, onRevoke: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            TextButton(onClick = onRevoke) { Text("Annuler") }
+            TextButton(onClick = onRevoke, enabled = !busy) { Text("Annuler") }
         }
     }
 }
 
 @Composable
-private fun VisitorRow(v: VisitorDto, onPasswordLink: () -> Unit, onBlock: () -> Unit) {
+private fun VisitorRow(v: VisitorDto, busy: Boolean, onPasswordLink: () -> Unit, onBlock: () -> Unit) {
     val blocked = v.disabledAt != null
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
         Column(Modifier.padding(start = 16.dp, top = 12.dp, end = 8.dp, bottom = 4.dp)) {
@@ -182,8 +192,8 @@ private fun VisitorRow(v: VisitorDto, onPasswordLink: () -> Unit, onBlock: () ->
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Row {
-                if (!blocked) TextButton(onClick = onPasswordLink) { Text("Lien mot de passe") }
-                TextButton(onClick = onBlock) { Text(if (blocked) "Débloquer" else "Bloquer") }
+                if (!blocked) TextButton(onClick = onPasswordLink, enabled = !busy) { Text("Lien mot de passe") }
+                TextButton(onClick = onBlock, enabled = !busy) { Text(if (blocked) "Débloquer" else "Bloquer") }
             }
         }
     }
@@ -193,7 +203,7 @@ private fun plural(n: Int, word: String) = "$n $word" + if (n > 1) "s" else ""
 
 @Composable
 private fun InviteDialog(onDismiss: () -> Unit, onCreate: (String) -> Unit) {
-    var note by remember { mutableStateOf("") }
+    var note by rememberSaveable { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Inviter quelqu'un") },

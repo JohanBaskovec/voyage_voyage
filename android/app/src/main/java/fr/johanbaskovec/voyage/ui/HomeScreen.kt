@@ -96,7 +96,7 @@ fun HomeScreen(
             value = System.currentTimeMillis()
         }
     }
-    var confirmLogout by remember { mutableStateOf(false) }
+    var confirmLogout by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val s = state.settings
 
     Column(
@@ -203,7 +203,7 @@ private fun TrackingCard(
                             else -> "En pause."
                         },
                         style = MaterialTheme.typography.bodyMedium,
-                        color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (enabled && canTrack) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 Switch(checked = enabled && canTrack, onCheckedChange = onEnabledChange, enabled = canTrack)
@@ -334,7 +334,8 @@ private fun PublicationCard(state: PublicationState, onChange: (Int) -> Unit) {
                 value = index,
                 onValueChange = { dragged = it },
                 onValueChangeFinished = {
-                    val chosen = DELAY_STEPS[index.roundToInt()]
+                    val finalIndex = dragged ?: index
+                    val chosen = DELAY_STEPS[finalIndex.roundToInt().coerceIn(DELAY_STEPS.indices)]
                     dragged = null
                     if (chosen != hours) onChange(chosen)
                 },
@@ -460,14 +461,19 @@ private fun PermissionRow(title: String, text: String, button: String, onClick: 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TripStartCard(state: PublicationState, onChange: (String?) -> Unit) {
-    var picking by remember { mutableStateOf(false) }
+    var picking by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val start = state.tripStart
+    val loaded = state.hours != null
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Date de départ", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                 Text(
-                    start?.let { runCatching { LocalDate.parse(it).format(longDate) }.getOrDefault(it) } ?: "Aucune",
+                    when {
+                        !loaded -> "…"
+                        start != null -> runCatching { LocalDate.parse(start).format(longDate) }.getOrDefault(start)
+                        else -> "Aucune"
+                    },
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.primary,
                 )
@@ -483,12 +489,15 @@ private fun TripStartCard(state: PublicationState, onChange: (String?) -> Unit) 
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            state.tripStartError?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { picking = true }, enabled = !state.saving) {
+                OutlinedButton(onClick = { picking = true }, enabled = loaded && !state.saving) {
                     Text(if (start == null) "Choisir la date" else "Changer")
                 }
                 if (start != null) {
-                    TextButton(onClick = { onChange(null) }, enabled = !state.saving) { Text("Effacer") }
+                    TextButton(onClick = { onChange(null) }, enabled = loaded && !state.saving) { Text("Effacer") }
                 }
             }
         }

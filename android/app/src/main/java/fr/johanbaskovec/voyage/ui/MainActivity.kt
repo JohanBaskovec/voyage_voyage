@@ -11,16 +11,21 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -29,6 +34,8 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import fr.johanbaskovec.voyage.notify.Notifier
 import fr.johanbaskovec.voyage.tracking.ActivityTracking
+import fr.johanbaskovec.voyage.tracking.LocationService
+import fr.johanbaskovec.voyage.tracking.PermissionState
 import fr.johanbaskovec.voyage.ui.theme.VoyageTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -40,6 +47,9 @@ class MainActivity : ComponentActivity() {
     private val locationPermission =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
             vm.refreshPermissions()
+            if (PermissionState.of(this).canTrack && vm.settings.value?.trackingEnabled == true) {
+                LocationService.start(this)
+            }
         }
 
     private val singlePermission =
@@ -51,6 +61,12 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             vm.refreshPermissions()
             if (granted && vm.settings.value?.trackingEnabled == true) ActivityTracking.start(this)
+        }
+
+    // Enregistré au niveau de l'Activity : survit à une mort du processus pendant le sélecteur photo.
+    private val pickPhotos =
+        registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(30)) { uris ->
+            if (uris.isNotEmpty()) postsVm.addPhotos(uris)
         }
 
     /** Écran demandé par une notification touchée, en attente d'être ouvert. */
@@ -71,34 +87,61 @@ class MainActivity : ComponentActivity() {
             VoyageTheme {
                 val settings by vm.settings.collectAsStateWithLifecycle()
                 val permissions by vm.permissions.collectAsStateWithLifecycle()
+                val loggedIn = settings != null && settings?.username != null && settings?.needsLogin == false
                 // Écran affiché : home, devices, posts, editor, guests, threads, thread ou comments.
                 var screen by rememberSaveable { mutableStateOf("home") }
                 // Conversation ouverte (écran thread).
                 var visitorId by rememberSaveable { mutableLongStateOf(0L) }
                 // Post ouvert dans l'éditeur (null : nouveau post).
                 var editing by rememberSaveable { mutableStateOf<String?>(null) }
+                // Notification touchée pendant la rédaction d'un post modifié.
+                var pendingNotification by remember { mutableStateOf<Intent?>(null) }
+
                 fun openEditor(clientId: String?) {
                     editing = clientId
                     postsVm.open(clientId)
                     screen = "editor"
                 }
 
-                // Notification touchée : on ouvre la conversation ou les commentaires.
-                val toOpen by opened.collectAsStateWithLifecycle()
-                LaunchedEffect(toOpen) {
-                    val i = toOpen ?: return@LaunchedEffect
+                fun applyNotification(i: Intent) {
                     when (i.getStringExtra(Notifier.EXTRA_SCREEN)) {
                         "thread" -> {
                             visitorId = i.getLongExtra(Notifier.EXTRA_VISITOR, 0)
                             socialVm.openThread(visitorId)
                             screen = "thread"
                         }
+                        "threads" -> screen = "threads"
                         "comments" -> screen = "comments"
+                    }
+                }
+
+                // Déconnexion ou révocation : revient à l'accueil et vide les états en mémoire.
+                LaunchedEffect(loggedIn) {
+                    if (settings != null && !loggedIn) {
+                        screen = "home"
+                        pendingNotification = null
+                        postsVm.resetForLogout()
+                        socialVm.resetForLogout()
+                    }
+                }
+
+                // Notification touchée : attend d'être connecté et ne ferme pas un brouillon sans prévenir.
+                val toOpen by opened.collectAsStateWithLifecycle()
+                LaunchedEffect(toOpen, loggedIn) {
+                    val i = toOpen ?: return@LaunchedEffect
+                    if (!loggedIn) return@LaunchedEffect
+                    val target = i.getStringExtra(Notifier.EXTRA_SCREEN)
+                    if (target != null && screen == "editor" && postsVm.editor.value?.changed == true) {
+                        pendingNotification = i
+                    } else {
+                        applyNotification(i)
                     }
                     opened.value = null
                 }
-                // Conversation ou commentaires ouverts : leur notification n'a plus lieu d'être.
-                LaunchedEffect(screen, visitorId) {
+
+                // Conversation ou commentaires ouverts (connecté) : leur notification n'a plus lieu d'être.
+                LaunchedEffect(loggedIn, screen, visitorId) {
+                    if (!loggedIn) return@LaunchedEffect
                     when (screen) {
                         "thread" -> Notifier.cancelThread(this@MainActivity, visitorId)
                         "comments" -> Notifier.cancelComments(this@MainActivity)
@@ -114,6 +157,7 @@ class MainActivity : ComponentActivity() {
                 Scaffold(Modifier.fillMaxSize()) { padding ->
                     Box(Modifier.padding(padding)) {
                         val s = settings ?: return@Box
+                        val serverUrl = s.serverUrl.trimEnd('/')
                         when {
                             s.username == null || s.needsLogin -> {
                                 val login by vm.login.collectAsStateWithLifecycle()
@@ -186,6 +230,7 @@ class MainActivity : ComponentActivity() {
                                 thread?.let {
                                     ThreadScreen(
                                         state = it,
+                                        onRetry = { socialVm.openThread(visitorId) },
                                         onReply = socialVm::reply,
                                         onBack = { screen = "threads" },
                                     )
@@ -198,10 +243,10 @@ class MainActivity : ComponentActivity() {
                                     state = comments,
                                     myName = s.displayName ?: s.username,
                                     actions = CommentsActions(
-                                        onLoad = socialVm::loadComments,
+                                        onLoad = { socialVm.loadComments() },
                                         onReply = socialVm::replyToComment,
                                         onDelete = socialVm::deleteComment,
-                                        onOpenOnSite = { openUrl(s.serverUrl.trimEnd('/') + "/fr/p/" + it) },
+                                        onOpenOnSite = { openUrl("$serverUrl/fr/p/$it") },
                                         onDismissError = socialVm::dismissCommentError,
                                         onBack = { screen = "home" },
                                     ),
@@ -209,14 +254,21 @@ class MainActivity : ComponentActivity() {
                             }
                             screen == "editor" -> {
                                 val editor by postsVm.editor.collectAsStateWithLifecycle()
-                                val posts by postsVm.posts.collectAsStateWithLifecycle()
+                                val editorMissing by postsVm.editorMissing.collectAsStateWithLifecycle()
                                 val publication by vm.publication.collectAsStateWithLifecycle()
-                                // Après une mort du processus, l'éditeur est rouvert.
+                                BackHandler(enabled = editor == null) { screen = "posts" }
+                                LaunchedEffect(editorMissing) {
+                                    if (editorMissing) {
+                                        postsVm.consumeEditorMissing()
+                                        screen = "posts"
+                                    }
+                                }
+                                // Après une mort du processus, l'éditeur est rouvert (avec le brouillon sauvegardé).
                                 LaunchedEffect(Unit) { if (postsVm.editor.value == null) postsVm.open(editing) }
                                 editor?.let { state ->
                                     PostEditorScreen(
                                         state = state,
-                                        serverUrl = posts.serverUrl,
+                                        serverUrl = serverUrl,
                                         delayHours = publication.hours,
                                         actions = EditorActions(
                                             onTitle = postsVm::setTitle,
@@ -224,7 +276,11 @@ class MainActivity : ComponentActivity() {
                                             onPublishNow = postsVm::setPublishNow,
                                             onDate = postsVm::setHappenedAt,
                                             onPlace = postsVm::setPlace,
-                                            onAddPhotos = postsVm::addPhotos,
+                                            onPickPhotos = {
+                                                pickPhotos.launch(
+                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
+                                                )
+                                            },
                                             onCaption = postsVm::setCaption,
                                             onRemovePhoto = postsVm::removePhoto,
                                             onPhotoFirst = postsVm::movePhotoFirst,
@@ -264,7 +320,7 @@ class MainActivity : ComponentActivity() {
                                         onSyncNow = vm::syncNow,
                                         onPublicDelayChange = vm::setPublicDelay,
                                         onTripStartChange = vm::setTripStart,
-                                        onOpenDepartements = { openUrl(s.serverUrl.trimEnd('/') + "/fr/#departements") },
+                                        onOpenDepartements = { openUrl("$serverUrl/fr/#departements") },
                                         onRequestLocation = ::requestLocation,
                                         onRequestBackgroundLocation = ::requestBackgroundLocation,
                                         onRequestNotifications = ::requestNotifications,
@@ -282,6 +338,23 @@ class MainActivity : ComponentActivity() {
                                     ),
                                 )
                             }
+                        }
+
+                        pendingNotification?.let { notif ->
+                            AlertDialog(
+                                onDismissRequest = { pendingNotification = null },
+                                title = { Text("Quitter l'éditeur ?") },
+                                text = { Text("Votre brouillon en cours reste conservé, vous le retrouverez en revenant.") },
+                                confirmButton = {
+                                    TextButton(onClick = {
+                                        pendingNotification = null
+                                        applyNotification(notif)
+                                    }) { Text("Ouvrir") }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { pendingNotification = null }) { Text("Rester ici") }
+                                },
+                            )
                         }
                     }
                 }

@@ -65,15 +65,22 @@ fun PlaceMap(
             if (!interactive) map.uiSettings.setAllGesturesEnabled(false)
             map.cameraPosition = CameraPosition.Builder().target(LatLng(lat, lon)).zoom(zoom).build()
             if (interactive) {
-                map.addOnCameraIdleListener {
+                fun report() {
                     map.cameraPosition.target?.let { t -> currentOnMoved.value?.invoke(t.latitude, t.longitude) }
                 }
+                map.addOnCameraMoveListener { report() }
+                map.addOnCameraIdleListener { report() }
             }
         }
     }
-    // Aperçu : suit le lieu choisi ailleurs.
+    // Aperçu : suit le lieu choisi ailleurs sans relancer un second getMapAsync au premier rendu.
     if (!interactive) {
+        var initialized = remember(mapView) { false }
         LaunchedEffect(lat, lon) {
+            if (!initialized) {
+                initialized = true
+                return@LaunchedEffect
+            }
             mapView.getMapAsync { map ->
                 map.cameraPosition = CameraPosition.Builder().target(LatLng(lat, lon)).zoom(zoom).build()
             }

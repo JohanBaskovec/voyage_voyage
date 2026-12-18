@@ -43,6 +43,8 @@ internal fun nights(n: Int) = if (n <= 1) "$n nuit" else "$n nuits"
 
 private fun km(x: Double) = String.format(Locale.FRENCH, "%,d", x.roundToInt())
 
+private fun plural(n: Int, word: String) = "$n $word" + if (n > 1) "s" else ""
+
 /** « Le voyage en chiffres » : les mêmes statistiques que sur le site. */
 @Composable
 fun StatsCard(state: StatsState, onOpenDepartements: () -> Unit) {
@@ -57,6 +59,9 @@ fun StatsCard(state: StatsState, onOpenDepartements: () -> Unit) {
                     "Rien de publié pour l'instant : les chiffres apparaîtront avec le trajet sur le site.",
                 )
                 else -> StatsContent(s)
+            }
+            if (s != null && state.error != null) {
+                Text(state.error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
             if (s?.firstDate != null) {
                 HorizontalDivider()
@@ -84,7 +89,7 @@ private fun StatsContent(s: StatsDto) {
         BigStat("${d.slept}", "où nous avons dormi", Modifier.weight(1f))
     }
     Text(
-        "${s.posts} posts · ${s.photos} photos · ${s.videos} vidéos",
+        "${plural(s.posts, "post")} · ${plural(s.photos, "photo")} · ${plural(s.videos, "vidéo")}",
         style = MaterialTheme.typography.bodyMedium,
     )
     if (s.daily.size > 1) {

@@ -2,9 +2,11 @@ package fr.johanbaskovec.voyage.ui
 
 import android.annotation.SuppressLint
 import android.app.Application
+import android.content.Context
 import android.net.Uri
 import android.util.Log
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.android.gms.location.LocationServices
@@ -17,6 +19,8 @@ import fr.johanbaskovec.voyage.data.VideoFiles
 import fr.johanbaskovec.voyage.data.VideoTooLongException
 import fr.johanbaskovec.voyage.sync.SyncScheduler
 import fr.johanbaskovec.voyage.tracking.PermissionState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -26,11 +30,15 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.io.IOException
 import java.util.UUID
 import kotlin.coroutines.resume
 
 /** Une photo ou une vidéo dans l'éditeur : copie locale et/ou fichier déjà sur le serveur. */
+@Serializable
 data class EditorPhoto(
     val clientId: String,
     val localPath: String?,
@@ -68,15 +76,34 @@ data class EditorState(
     /** Avancement de la compression de la vidéo en cours (0 à 100). */
     val videoProgress: Int? = null,
     val error: String? = null,
+    val saving: Boolean = false,
     /** Fixé une fois le post enregistré : l'écran se ferme. */
     val saved: Boolean = false,
     /** Modifié depuis l'ouverture (pour confirmer avant d'abandonner). */
     val changed: Boolean = false,
+    /** Vrai si l'utilisateur a choisi la date à la main (ne pas écraser par EXIF). */
+    val dateManuallySet: Boolean = false,
 ) {
     val hasPlace get() = lat != null && lon != null
-    val canSave get() = importing == 0 && hasPlace &&
+    val canSave get() = !saving && importing == 0 && hasPlace &&
         (title.isNotBlank() || body.text.isNotBlank() || photos.isNotEmpty())
 }
+
+@Serializable
+private data class SavedDraft(
+    val clientId: String,
+    val isNew: Boolean,
+    val serverId: Long? = null,
+    val title: String = "",
+    val body: String = "",
+    val lat: Double? = null,
+    val lon: Double? = null,
+    val happenedAt: Long,
+    val publishNow: Boolean = false,
+    val photos: List<EditorPhoto> = emptyList(),
+    val changed: Boolean = false,
+    val dateManuallySet: Boolean = false,
+)
 
 data class PostsState(
     val posts: List<PostWithPhotos> = emptyList(),
@@ -87,6 +114,11 @@ data class PostsState(
 class PostsViewModel(app: Application) : AndroidViewModel(app) {
     private val c = app.container
     private val dao = c.database.posts()
+    private val draftPrefs = app.getSharedPreferences("post_draft", Context.MODE_PRIVATE)
+    private val draftJson = Json { ignoreUnknownKeys = true }
+
+    private var openJob: Job? = null
+    private var importJob: Job? = null
 
     val posts: StateFlow<PostsState> = combine(
         dao.allFlow(),
@@ -99,19 +131,49 @@ class PostsViewModel(app: Application) : AndroidViewModel(app) {
     private val _editor = MutableStateFlow<EditorState?>(null)
     val editor: StateFlow<EditorState?> = _editor.asStateFlow()
 
+    /** Vrai si un post demandé n'existe plus en base (supprimé entre-temps). */
+    private val _editorMissing = MutableStateFlow(false)
+    val editorMissing: StateFlow<Boolean> = _editorMissing.asStateFlow()
+
+    fun consumeEditorMissing() {
+        _editorMissing.value = false
+    }
+
     /** Ouvre l'éditeur sur un post existant, ou sur un nouveau si [clientId] est null. */
     fun open(clientId: String?) {
+        _editorMissing.value = false
         if (_editor.value?.clientId == clientId && clientId != null) return
+        if (clientId == null && _editor.value?.isNew == true) return
+
+        // Restaure le brouillon en cours après une mort du processus.
+        loadDraft()?.takeIf { (clientId == null && it.isNew) || (clientId != null && it.clientId == clientId) }
+            ?.let { draft ->
+                openJob?.cancel()
+                _editor.value = draft.toEditorState()
+                if (!draft.toEditorState().hasPlace) {
+                    viewModelScope.launch { defaultPlace()?.let { (lat, lon) -> setPlaceIfMissing(draft.clientId, lat, lon) } }
+                }
+                return
+            }
+
+        openJob?.cancel()
         if (clientId == null) {
             val state = EditorState(clientId = UUID.randomUUID().toString(), isNew = true)
             _editor.value = state
-            viewModelScope.launch { defaultPlace()?.let { (lat, lon) -> setPlaceIfMissing(state.clientId, lat, lon) } }
+            saveDraft(state)
+            openJob = viewModelScope.launch {
+                defaultPlace()?.let { (lat, lon) -> setPlaceIfMissing(state.clientId, lat, lon) }
+            }
             return
         }
-        viewModelScope.launch {
-            val item = dao.get(clientId) ?: return@launch
+        openJob = viewModelScope.launch {
+            val item = dao.get(clientId)
+            if (item == null) {
+                _editorMissing.value = true
+                return@launch
+            }
             val p = item.post
-            _editor.value = EditorState(
+            val state = EditorState(
                 clientId = p.clientId,
                 isNew = false,
                 serverId = p.serverId,
@@ -128,32 +190,73 @@ class PostsViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 },
             )
+            _editor.value = state
+            saveDraft(state)
         }
     }
 
     fun close() {
-        val state = _editor.value ?: return
+        openJob?.cancel()
+        importJob?.cancel()
+        importJob = null
+        val state = _editor.value
+        clearDraft()
+        _editor.value = null
         // Photos importées pour un post abandonné : on efface les copies.
-        if (!state.saved) {
+        if (state != null && !state.saved) {
             viewModelScope.launch {
                 val kept = dao.photosOf(state.clientId).mapTo(HashSet()) { it.clientId }
                 state.photos.filter { it.clientId !in kept }.forEach { it.deleteFiles() }
             }
         }
-        _editor.value = null
     }
 
-    private fun edit(block: (EditorState) -> EditorState) = _editor.update { it?.let(block)?.copy(changed = true) }
+    fun resetForLogout() {
+        openJob?.cancel()
+        importJob?.cancel()
+        importJob = null
+        clearDraft()
+        _editor.value = null
+        _editorMissing.value = false
+    }
+
+    private fun edit(block: (EditorState) -> EditorState) {
+        var next: EditorState? = null
+        _editor.update { cur ->
+            cur?.let(block)?.copy(changed = true)?.also { next = it }
+        }
+        next?.let(::saveDraft)
+    }
 
     fun setTitle(value: String) = edit { it.copy(title = value.take(200)) }
-    fun setBody(value: TextFieldValue) = edit { it.copy(body = value) }
+
+    fun setBody(value: TextFieldValue) {
+        var persist: EditorState? = null
+        _editor.update { cur ->
+            if (cur == null) return@update null
+            val textChanged = value.text != cur.body.text
+            cur.copy(body = value, changed = cur.changed || textChanged).also {
+                if (textChanged) persist = it
+            }
+        }
+        persist?.let(::saveDraft)
+    }
+
     fun setPublishNow(value: Boolean) = edit { it.copy(publishNow = value) }
-    fun setHappenedAt(value: Long) = edit { it.copy(happenedAt = value) }
+    fun setHappenedAt(value: Long) = edit { it.copy(happenedAt = value, dateManuallySet = true) }
     fun setPlace(lat: Double, lon: Double) = edit { it.copy(lat = lat, lon = lon) }
     fun dismissError() = _editor.update { it?.copy(error = null) }
 
-    private fun setPlaceIfMissing(clientId: String, lat: Double, lon: Double) = _editor.update {
-        if (it != null && it.clientId == clientId && !it.hasPlace) it.copy(lat = lat, lon = lon) else it
+    private fun setPlaceIfMissing(clientId: String, lat: Double, lon: Double) {
+        var updated: EditorState? = null
+        _editor.update {
+            if (it != null && it.clientId == clientId && !it.hasPlace) {
+                it.copy(lat = lat, lon = lon).also { next -> updated = next }
+            } else {
+                it
+            }
+        }
+        updated?.let(::saveDraft)
     }
 
     fun setCaption(photoId: String, caption: String) = edit { s ->
@@ -177,19 +280,30 @@ class PostsViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun addPhotos(uris: List<Uri>) {
-        val state = _editor.value ?: return
-        val room = 30 - state.photos.size
+        if (uris.isEmpty()) return
+        // Si Android a tué le processus pendant le sélecteur photo, on restaure d'abord le brouillon.
+        val state = _editor.value ?: loadDraft()?.toEditorState()?.also { _editor.value = it } ?: return
+        val room = (MAX_MEDIA - state.photos.size - state.importing).coerceAtLeast(0)
+        if (room == 0) {
+            _editor.update {
+                if (it?.clientId == state.clientId) it.copy(error = "$MAX_MEDIA photos et vidéos au maximum par post.") else it
+            }
+            return
+        }
         val chosen = uris.take(room)
-        if (chosen.isEmpty()) return
-        edit { it.copy(importing = it.importing + chosen.size) }
-        viewModelScope.launch {
+        _editor.update {
+            if (it?.clientId == state.clientId) it.copy(importing = it.importing + chosen.size) else it
+        }
+        val prev = importJob
+        importJob = viewModelScope.launch {
+            prev?.join()
             var failed = 0
             var tooLong = 0
             for (uri in chosen) {
                 val id = UUID.randomUUID().toString()
                 try {
                     val (photo, takenAt) = if (VideoFiles.isVideo(getApplication(), uri)) {
-                        edit { if (it.clientId == state.clientId) it.copy(videoProgress = 0) else it }
+                        _editor.update { if (it?.clientId == state.clientId) it.copy(videoProgress = 0) else it }
                         val v = VideoFiles.import(getApplication(), uri, id) { p ->
                             _editor.update { if (it?.clientId == state.clientId) it.copy(videoProgress = p) else it }
                         }
@@ -203,15 +317,24 @@ class PostsViewModel(app: Application) : AndroidViewModel(app) {
                             imported.takenAt
                     }
                     var added = false
-                    edit { s ->
-                        if (s.clientId != state.clientId) return@edit s
+                    var updatedState: EditorState? = null
+                    _editor.update { s ->
+                        if (s == null || s.clientId != state.clientId) return@update s
                         added = true
-                        // Nouveau post sans photo : la date de la première photo devient celle du post.
-                        val date = if (s.isNew && s.photos.isEmpty()) takenAt ?: s.happenedAt else s.happenedAt
-                        s.copy(photos = s.photos + photo, happenedAt = date)
+                        // Nouveau post sans photo et date non choisie à la main : date de la 1re photo (bornée au présent).
+                        val safeTakenAt = takenAt?.coerceAtMost(System.currentTimeMillis())
+                        val date = if (s.isNew && s.photos.isEmpty() && !s.dateManuallySet && safeTakenAt != null) {
+                            safeTakenAt
+                        } else {
+                            s.happenedAt
+                        }
+                        s.copy(photos = s.photos + photo, happenedAt = date, changed = true).also { updatedState = it }
                     }
+                    updatedState?.let(::saveDraft)
                     // Éditeur fermé entre-temps : la copie ne sert plus.
                     if (!added) photo.deleteFiles()
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: VideoTooLongException) {
                     tooLong++
                 } catch (e: IOException) {
@@ -222,7 +345,11 @@ class PostsViewModel(app: Application) : AndroidViewModel(app) {
                     failed++
                 } finally {
                     _editor.update {
-                        if (it?.clientId == state.clientId) it.copy(importing = it.importing - 1, videoProgress = null) else it
+                        if (it?.clientId == state.clientId) {
+                            it.copy(importing = (it.importing - 1).coerceAtLeast(0), videoProgress = null)
+                        } else {
+                            it
+                        }
                     }
                 }
             }
@@ -234,9 +361,13 @@ class PostsViewModel(app: Application) : AndroidViewModel(app) {
                             "et collez le lien seul sur une ligne du texte, il deviendra un lecteur.",
                     )
                 }
-                if (uris.size > room) add("30 photos et vidéos au maximum par post.")
+                if (uris.size > room) add("$MAX_MEDIA photos et vidéos au maximum par post.")
             }
-            if (errors.isNotEmpty()) _editor.update { it?.copy(error = errors.joinToString("\n\n")) }
+            if (errors.isNotEmpty()) {
+                _editor.update {
+                    if (it?.clientId == state.clientId) it.copy(error = errors.joinToString("\n\n")) else it
+                }
+            }
         }
     }
 
@@ -244,6 +375,7 @@ class PostsViewModel(app: Application) : AndroidViewModel(app) {
     fun save() {
         val s = _editor.value ?: return
         if (!s.canSave) return
+        _editor.update { if (it?.clientId == s.clientId) it.copy(saving = true) else it }
         viewModelScope.launch {
             val previous = dao.photosOf(s.clientId)
             val authorName = dao.get(s.clientId)?.post?.authorName ?: c.settings.current().displayName
@@ -281,28 +413,84 @@ class PostsViewModel(app: Application) : AndroidViewModel(app) {
             dao.save(post, photos)
             previous.filter { old -> photos.none { it.clientId == old.clientId } }
                 .forEach { it.deleteFiles() }
+            clearDraft()
             SyncScheduler.syncAfterEdit(getApplication())
-            edit { it.copy(saved = true) }
+            _editor.update { if (it?.clientId == s.clientId) it.copy(saving = false, saved = true) else it }
         }
     }
 
     fun delete() {
         val s = _editor.value ?: return
+        if (s.saving) return
+        importJob?.cancel()
+        importJob = null
+        _editor.update { if (it?.clientId == s.clientId) it.copy(saving = true) else it }
         viewModelScope.launch {
             val existing = dao.get(s.clientId)?.post
+            val storedPhotos = dao.photosOf(s.clientId)
+            val storedIds = storedPhotos.mapTo(HashSet()) { it.clientId }
+            // Efface aussi les fichiers importés pendant cette édition non enregistrée.
+            s.photos.filter { it.clientId !in storedIds }.forEach { it.deleteFiles() }
             if (existing?.serverId == null) {
-                dao.photosOf(s.clientId).forEach { it.deleteFiles() }
+                storedPhotos.forEach { it.deleteFiles() }
                 dao.deletePhotosOf(s.clientId)
                 dao.delete(s.clientId)
             } else {
                 dao.upsert(existing.copy(deleted = true, updatedAt = System.currentTimeMillis()))
                 SyncScheduler.syncAfterEdit(getApplication())
             }
-            edit { it.copy(saved = true) }
+            clearDraft()
+            _editor.update { if (it?.clientId == s.clientId) it.copy(saving = false, saved = true) else it }
         }
     }
 
     fun retrySync() = SyncScheduler.syncAfterEdit(getApplication())
+
+    private fun saveDraft(state: EditorState) {
+        val draft = SavedDraft(
+            clientId = state.clientId,
+            isNew = state.isNew,
+            serverId = state.serverId,
+            title = state.title,
+            body = state.body.text,
+            lat = state.lat,
+            lon = state.lon,
+            happenedAt = state.happenedAt,
+            publishNow = state.publishNow,
+            photos = state.photos,
+            changed = state.changed,
+            dateManuallySet = state.dateManuallySet,
+        )
+        try {
+            draftPrefs.edit { putString(KEY_DRAFT, draftJson.encodeToString(draft)) }
+        } catch (e: Exception) {
+            Log.w(TAG, "sauvegarde brouillon : ${e.message}")
+        }
+    }
+
+    private fun loadDraft(): SavedDraft? {
+        val raw = draftPrefs.getString(KEY_DRAFT, null) ?: return null
+        return runCatching { draftJson.decodeFromString<SavedDraft>(raw) }.getOrNull()
+    }
+
+    private fun clearDraft() {
+        draftPrefs.edit { remove(KEY_DRAFT) }
+    }
+
+    private fun SavedDraft.toEditorState() = EditorState(
+        clientId = clientId,
+        isNew = isNew,
+        serverId = serverId,
+        title = title,
+        body = TextFieldValue(body),
+        lat = lat,
+        lon = lon,
+        happenedAt = happenedAt,
+        publishNow = publishNow,
+        photos = photos,
+        changed = changed,
+        dateManuallySet = dateManuallySet,
+    )
 
     /** Lieu proposé pour un nouveau post : la position du téléphone. */
     @SuppressLint("MissingPermission")
@@ -311,13 +499,20 @@ class PostsViewModel(app: Application) : AndroidViewModel(app) {
             val loc = suspendCancellableCoroutine { cont ->
                 LocationServices.getFusedLocationProviderClient(getApplication<Application>())
                     .lastLocation
-                    .addOnSuccessListener { cont.resume(it) }
-                    .addOnFailureListener { cont.resume(null) }
+                    .addOnSuccessListener { if (cont.isActive) cont.resume(it) }
+                    .addOnFailureListener { if (cont.isActive) cont.resume(null) }
+                    .addOnCanceledListener { if (cont.isActive) cont.resume(null) }
             }
             if (loc != null && System.currentTimeMillis() - loc.time < 30 * 60_000) {
                 return loc.latitude to loc.longitude
             }
         }
         return c.database.points().last()?.let { it.lat to it.lon }
+    }
+
+    private companion object {
+        const val TAG = "PostsViewModel"
+        const val MAX_MEDIA = 30
+        const val KEY_DRAFT = "draft"
     }
 }

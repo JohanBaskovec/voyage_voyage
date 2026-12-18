@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.SerializationException
 import java.io.IOException
 
 /** Messages non lus et nouveaux commentaires, pour l'écran d'accueil. */
@@ -26,6 +27,7 @@ data class ShareLink(val title: String, val message: String, val url: String)
 
 data class GuestsState(
     val loading: Boolean = false,
+    val busy: Boolean = false,
     val invitations: List<InvitationDto> = emptyList(),
     val visitors: List<VisitorDto> = emptyList(),
     val error: String? = null,
@@ -55,6 +57,7 @@ data class CommentsState(
     /** Commentaires plus récents que celui-ci : affichés comme nouveaux. */
     val lastSeen: Long = 0,
     val sending: Boolean = false,
+    val deleting: Long? = null,
     val error: String? = null,
     val sent: Int = 0,
 )
@@ -80,20 +83,35 @@ class SocialViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Lance [block] avec l'adresse du serveur et le jeton ; renvoie un message d'erreur lisible. */
     private suspend fun <T> api(block: suspend (server: String, token: String) -> T): Result<T> {
-        val token = c.tokens.get() ?: return Result.failure(IOException("non connecté"))
+        val token = c.tokens.getAsync() ?: return Result.failure(IOException("non connecté"))
         return try {
             Result.success(block(c.settings.current().serverUrl, token))
+        } catch (e: ApiException) {
+            if (e.isUnauthorized) c.settings.setNeedsLogin()
+            Result.failure(e)
         } catch (e: IOException) {
+            Result.failure(e)
+        } catch (e: SerializationException) {
             Result.failure(e)
         }
     }
 
     private fun Throwable.readable(action: String): String = when {
+        this is ApiException && status == 401 -> "$action : session expirée, reconnectez-vous."
         this is ApiException && status == 429 -> "$action : trop d'envois d'affilée, réessayez dans un moment."
         this is ApiException && message == "too_long" -> "$action : texte trop long (2 000 caractères au plus)."
         this is ApiException && message == "empty" -> "$action : le texte est vide."
         this is ApiException -> "$action : erreur du serveur (${message})."
+        this is SerializationException -> "$action : réponse du serveur illisible (portail Wi-Fi ?)."
         else -> "$action : pas de connexion au serveur."
+    }
+
+    fun resetForLogout() {
+        _inbox.value = InboxState()
+        _guests.value = GuestsState()
+        _threads.value = ThreadsState()
+        _thread.value = null
+        _comments.value = CommentsState()
     }
 
     // --- Accueil ---
@@ -115,21 +133,23 @@ class SocialViewModel(app: Application) : AndroidViewModel(app) {
             val result = api { s, t -> c.api.invitations(s, t) to c.api.visitors(s, t) }
             _guests.update { g ->
                 result.fold(
-                    { (inv, vis) -> g.copy(loading = false, invitations = inv, visitors = vis) },
-                    { g.copy(loading = false, error = it.readable("Chargement impossible")) },
+                    { (inv, vis) -> g.copy(loading = false, busy = false, invitations = inv, visitors = vis) },
+                    { g.copy(loading = false, busy = false, error = it.readable("Chargement impossible")) },
                 )
             }
         }
     }
 
     fun createInvitation(note: String) {
-        _guests.update { it.copy(loading = true, error = null) }
+        if (_guests.value.busy) return
+        _guests.update { it.copy(loading = true, busy = true, error = null) }
         viewModelScope.launch {
             api { s, t -> c.api.createInvitation(s, t, note.trim()) }.fold(
                 { link ->
                     val who = note.trim().ifEmpty { null }
                     _guests.update {
                         it.copy(
+                            busy = false,
                             link = ShareLink(
                                 title = if (who != null) "Invitation pour $who" else "Invitation",
                                 message = "Suis notre voyage et écris-nous ! Crée ton compte ici " +
@@ -140,7 +160,7 @@ class SocialViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     loadGuests()
                 },
-                { e -> _guests.update { it.copy(loading = false, error = e.readable("Invitation non créée")) } },
+                { e -> _guests.update { it.copy(loading = false, busy = false, error = e.readable("Invitation non créée")) } },
             )
         }
     }
@@ -153,11 +173,14 @@ class SocialViewModel(app: Application) : AndroidViewModel(app) {
         }
 
     fun passwordLink(visitor: VisitorDto) {
+        if (_guests.value.busy) return
+        _guests.update { it.copy(busy = true, error = null) }
         viewModelScope.launch {
             api { s, t -> c.api.passwordLink(s, t, visitor.id) }.fold(
                 { link ->
                     _guests.update {
                         it.copy(
+                            busy = false,
                             link = ShareLink(
                                 title = "Nouveau mot de passe pour ${visitor.displayName}",
                                 message = "Voici un lien pour choisir un nouveau mot de passe " +
@@ -167,7 +190,7 @@ class SocialViewModel(app: Application) : AndroidViewModel(app) {
                         )
                     }
                 },
-                { e -> _guests.update { it.copy(error = e.readable("Lien non créé")) } },
+                { e -> _guests.update { it.copy(busy = false, error = e.readable("Lien non créé")) } },
             )
         }
     }
@@ -175,10 +198,12 @@ class SocialViewModel(app: Application) : AndroidViewModel(app) {
     fun dismissLink() = _guests.update { it.copy(link = null) }
 
     private fun guestAction(label: String, block: suspend (String, String) -> Unit) {
+        if (_guests.value.busy) return
+        _guests.update { it.copy(busy = true, error = null) }
         viewModelScope.launch {
             api(block).fold(
                 { loadGuests() },
-                { e -> _guests.update { it.copy(error = e.readable(label)) } },
+                { e -> _guests.update { it.copy(busy = false, error = e.readable(label)) } },
             )
         }
     }
@@ -233,10 +258,10 @@ class SocialViewModel(app: Application) : AndroidViewModel(app) {
     // --- Commentaires ---
 
     /** Charge les derniers commentaires et les marque comme vus. */
-    fun loadComments() {
+    fun loadComments(preserveLastSeen: Boolean = false) {
         _comments.update { it.copy(loading = true, error = null) }
         viewModelScope.launch {
-            val lastSeen = c.settings.current().lastSeenCommentId
+            val lastSeen = if (preserveLastSeen) _comments.value.lastSeen else c.settings.current().lastSeenCommentId
             val result = api { s, t -> c.api.recentComments(s, t) }
             _comments.update { st ->
                 result.fold(
@@ -259,7 +284,7 @@ class SocialViewModel(app: Application) : AndroidViewModel(app) {
                 { created ->
                     c.settings.setLastSeenCommentId(created.id)
                     _comments.update { it.copy(sending = false, sent = it.sent + 1) }
-                    loadComments()
+                    loadComments(preserveLastSeen = true)
                 },
                 { e -> _comments.update { it.copy(sending = false, error = e.readable("Réponse non publiée")) } },
             )
@@ -267,10 +292,12 @@ class SocialViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteComment(id: Long) {
+        if (_comments.value.deleting != null) return
+        _comments.update { it.copy(deleting = id, error = null) }
         viewModelScope.launch {
             api { s, t -> c.api.deleteComment(s, t, id) }.fold(
-                { _comments.update { st -> st.copy(comments = st.comments.filter { it.id != id }) } },
-                { e -> _comments.update { it.copy(error = e.readable("Suppression impossible")) } },
+                { _comments.update { st -> st.copy(deleting = null, comments = st.comments.filter { it.id != id }) } },
+                { e -> _comments.update { it.copy(deleting = null, error = e.readable("Suppression impossible")) } },
             )
         }
     }

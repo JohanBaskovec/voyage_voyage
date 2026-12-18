@@ -40,7 +40,7 @@ import java.io.File
 
 /** Image d'une photo : la copie sur le téléphone si elle existe, sinon celle du serveur. */
 fun photoModel(photo: PostPhotoEntity, serverUrl: String, thumb: Boolean): Any? =
-    photo.localPath?.let(::File)
+    photo.localPath?.let(::File)?.takeIf { it.isFile }
         ?: (if (thumb) photo.thumbUrl else photo.url)?.let { serverUrl + it }
 
 @Composable

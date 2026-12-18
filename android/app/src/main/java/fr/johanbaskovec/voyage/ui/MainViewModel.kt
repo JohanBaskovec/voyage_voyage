@@ -16,11 +16,15 @@ import fr.johanbaskovec.voyage.sync.SyncScheduler
 import fr.johanbaskovec.voyage.tracking.LocationService
 import fr.johanbaskovec.voyage.tracking.PermissionState
 import fr.johanbaskovec.voyage.tracking.TrackingMode
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -41,6 +45,7 @@ data class LoginState(
 
 data class DevicesState(
     val loading: Boolean = false,
+    val revoking: Long? = null,
     val devices: List<DeviceDto> = emptyList(),
     val error: String? = null,
 )
@@ -52,6 +57,7 @@ data class PublicationState(
     val tripStart: String? = null,
     val saving: Boolean = false,
     val error: String? = null,
+    val tripStartError: String? = null,
 )
 
 /** Statistiques du voyage, telles que publiées sur le site. */
@@ -60,6 +66,7 @@ data class StatsState(
     val error: String? = null,
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val c = app.container
     private val dao = c.database.points()
@@ -68,11 +75,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val settings: StateFlow<AppSettings?> = c.settings.settings
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    /** Fenêtre glissante de 24 h, recalculée toutes les minutes. */
+    private val recentCountFlow = flow {
+        while (true) {
+            emit(System.currentTimeMillis() - 24 * 3600 * 1000L)
+            delay(60_000)
+        }
+    }.flatMapLatest { since -> dao.countSinceFlow(since) }
+
     val home: StateFlow<HomeState> = combine(
         c.settings.settings,
         dao.lastFlow(),
         dao.pendingCountFlow(),
-        dao.countSinceFlow(System.currentTimeMillis() - 24 * 3600 * 1000),
+        recentCountFlow,
     ) { settings, last, pending, recent ->
         HomeState(settings, last, pending, recent)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HomeState())
@@ -89,28 +104,49 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _publication = MutableStateFlow(PublicationState())
     val publication: StateFlow<PublicationState> = _publication.asStateFlow()
 
+    private suspend fun handleUnauthorized(e: Throwable) {
+        if (e is ApiException && e.isUnauthorized) {
+            c.settings.setNeedsLogin()
+        }
+    }
+
     fun loadPublication() {
-        val token = c.tokens.get() ?: return
         viewModelScope.launch {
+            val token = c.tokens.getAsync() ?: return@launch
             try {
                 val res = c.api.siteSettings(c.settings.current().serverUrl, token)
                 _publication.value = PublicationState(hours = res.publicDelayHours, tripStart = res.tripStart)
+            } catch (e: ApiException) {
+                handleUnauthorized(e)
+                _publication.update { it.copy(error = "Délai de publication inconnu : ${e.message}") }
             } catch (e: IOException) {
                 _publication.update { it.copy(error = "Délai de publication inconnu : ${e.message}") }
+            } catch (e: SerializationException) {
+                _publication.update { it.copy(error = "Réponse du serveur illisible (portail Wi-Fi ?).") }
             }
         }
     }
 
     fun setPublicDelay(hours: Int) {
-        val token = c.tokens.get() ?: return
+        if (_publication.value.saving) return
         val previous = _publication.value
         _publication.value = previous.copy(hours = hours, saving = true, error = null)
         viewModelScope.launch {
+            val token = c.tokens.getAsync()
+            if (token == null) {
+                _publication.value = previous
+                return@launch
+            }
             _publication.value = try {
                 val res = c.api.setPublicDelay(c.settings.current().serverUrl, token, hours)
                 PublicationState(hours = res.publicDelayHours, tripStart = res.tripStart)
+            } catch (e: ApiException) {
+                handleUnauthorized(e)
+                previous.copy(saving = false, error = "Délai non enregistré : ${e.message}")
             } catch (e: IOException) {
-                previous.copy(error = "Délai non enregistré : ${e.message}")
+                previous.copy(saving = false, error = "Délai non enregistré : ${e.message}")
+            } catch (e: SerializationException) {
+                previous.copy(saving = false, error = "Réponse du serveur illisible (portail Wi-Fi ?).")
             }
             loadStats()
         }
@@ -118,15 +154,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** [date] : AAAA-MM-JJ, ou null pour compter toutes les positions. */
     fun setTripStart(date: String?) {
-        val token = c.tokens.get() ?: return
+        if (_publication.value.saving) return
         val previous = _publication.value
-        _publication.value = previous.copy(tripStart = date, saving = true, error = null)
+        _publication.value = previous.copy(tripStart = date, saving = true, tripStartError = null)
         viewModelScope.launch {
+            val token = c.tokens.getAsync()
+            if (token == null) {
+                _publication.value = previous
+                return@launch
+            }
             _publication.value = try {
                 val res = c.api.setTripStart(c.settings.current().serverUrl, token, date)
                 PublicationState(hours = res.publicDelayHours, tripStart = res.tripStart)
+            } catch (e: ApiException) {
+                handleUnauthorized(e)
+                previous.copy(saving = false, tripStartError = "Date de départ non enregistrée : ${e.message}")
             } catch (e: IOException) {
-                previous.copy(error = "Date de départ non enregistrée : ${e.message}")
+                previous.copy(saving = false, tripStartError = "Date de départ non enregistrée : ${e.message}")
+            } catch (e: SerializationException) {
+                previous.copy(saving = false, tripStartError = "Réponse du serveur illisible (portail Wi-Fi ?).")
             }
             loadStats()
         }
@@ -142,7 +188,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: IOException) {
                 _stats.value.copy(error = "Statistiques indisponibles : ${e.message}")
             } catch (e: SerializationException) {
-                _stats.value.copy(error = "Statistiques illisibles : ${e.message}")
+                _stats.value.copy(error = "Statistiques illisibles (portail Wi-Fi ?).")
             }
         }
     }
@@ -153,13 +199,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun login(serverUrl: String, username: String, password: String) {
         val server = serverUrl.trim().trimEnd('/')
-        if (username.isBlank() || password.isEmpty()) return
+        if (username.isBlank() || password.isEmpty() || _login.value.loading) return
         _login.value = LoginState(loading = true)
         viewModelScope.launch {
             try {
                 val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
                 val res = c.api.login(server, username.trim(), password, deviceName)
-                c.tokens.set(res.token)
+                c.tokens.setAsync(res.token)
                 c.settings.setLoggedIn(server, res.user.username, res.user.displayName)
                 _login.value = LoginState()
                 SyncScheduler.syncNow(getApplication())
@@ -175,6 +221,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 )
             } catch (e: IOException) {
                 _login.value = LoginState(error = "Impossible de joindre le serveur. Vérifiez la connexion et l'adresse.")
+            } catch (e: SerializationException) {
+                _login.value = LoginState(error = "Réponse inattendue du serveur. Vérifiez l'adresse ou le Wi-Fi.")
             } catch (e: IllegalArgumentException) {
                 _login.value = LoginState(error = "Adresse du serveur invalide.")
             }
@@ -198,32 +246,57 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun syncNow() = SyncScheduler.syncNow(getApplication())
 
     fun loadDevices() {
-        val token = c.tokens.get() ?: return
         _devices.update { it.copy(loading = true, error = null) }
         viewModelScope.launch {
-            _devices.value = try {
-                DevicesState(devices = c.api.devices(c.settings.current().serverUrl, token))
-            } catch (e: IOException) {
-                DevicesState(error = "Impossible de charger les appareils : ${e.message}")
+            val token = c.tokens.getAsync()
+            if (token == null) {
+                _devices.update { it.copy(loading = false) }
+                return@launch
+            }
+            _devices.update { cur ->
+                try {
+                    DevicesState(devices = c.api.devices(c.settings.current().serverUrl, token))
+                } catch (e: ApiException) {
+                    handleUnauthorized(e)
+                    cur.copy(loading = false, error = "Impossible de charger les appareils : ${e.message}")
+                } catch (e: IOException) {
+                    cur.copy(loading = false, error = "Impossible de charger les appareils : ${e.message}")
+                } catch (e: SerializationException) {
+                    cur.copy(loading = false, error = "Réponse du serveur illisible (portail Wi-Fi ?).")
+                }
             }
         }
     }
 
     fun revokeDevice(id: Long) {
-        val token = c.tokens.get() ?: return
+        if (_devices.value.revoking != null) return
+        _devices.update { it.copy(revoking = id, error = null) }
         viewModelScope.launch {
+            val token = c.tokens.getAsync()
+            if (token == null) {
+                _devices.update { it.copy(revoking = null) }
+                return@launch
+            }
             try {
                 c.api.revokeDevice(c.settings.current().serverUrl, token, id)
                 if (_devices.value.devices.any { it.id == id && it.current }) {
                     // Ce téléphone vient d'être déconnecté.
                     LocationService.stop(getApplication())
-                    c.tokens.clear()
+                    c.tokens.clearAsync()
+                    Notifier.cancelAll(getApplication())
+                    resetForLogout()
                     c.settings.setLoggedOut()
                 } else {
+                    _devices.update { it.copy(revoking = null) }
                     loadDevices()
                 }
+            } catch (e: ApiException) {
+                handleUnauthorized(e)
+                _devices.update { it.copy(revoking = null, error = "Échec de la déconnexion : ${e.message}") }
             } catch (e: IOException) {
-                _devices.update { it.copy(error = "Échec de la déconnexion : ${e.message}") }
+                _devices.update { it.copy(revoking = null, error = "Échec de la déconnexion : ${e.message}") }
+            } catch (e: SerializationException) {
+                _devices.update { it.copy(revoking = null, error = "Réponse du serveur illisible.") }
             }
         }
     }
@@ -231,7 +304,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun logout() {
         viewModelScope.launch {
             LocationService.stop(getApplication())
-            val token = c.tokens.get()
+            val token = c.tokens.getAsync()
             if (token != null) {
                 // Au mieux : si le serveur est injoignable, le jeton est quand même oublié ici.
                 try {
@@ -240,9 +313,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     Log.w("MainViewModel", "logout request failed", e)
                 }
             }
-            c.tokens.clear()
+            c.tokens.clearAsync()
             Notifier.cancelAll(getApplication())
+            resetForLogout()
             c.settings.setLoggedOut()
         }
+    }
+
+    fun resetForLogout() {
+        _devices.value = DevicesState()
+        _publication.value = PublicationState()
+        _stats.value = StatsState()
+        _login.value = LoginState()
     }
 }

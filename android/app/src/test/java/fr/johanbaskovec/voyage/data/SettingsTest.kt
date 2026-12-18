@@ -28,9 +28,12 @@ class SettingsTest {
 
     @Test
     fun loginAndLogout() = runBlocking {
+        ApplicationProvider.getApplicationContext<Application>().dataStore.edit { it.clear() }
         val settings = SettingsRepository(ApplicationProvider.getApplicationContext())
         settings.setLoggedIn("https://voyage.exemple.fr", "johan", "Johan")
         settings.setTrackingEnabled(true)
+        settings.setLastSeenCommentId(42)
+        settings.setNotified(messagesAt = 1234L, commentId = 42L)
         settings.setNeedsLogin()
         assertEquals(true, settings.current().needsLogin)
         settings.setLoggedIn("https://voyage.exemple.fr", "johan", "Johan")
@@ -39,8 +42,12 @@ class SettingsTest {
         settings.setLoggedOut()
         val s = settings.current()
         assertEquals(null, s.username)
-        // Plus d'enregistrement du trajet sans compte.
+        // Plus d'enregistrement du trajet sans compte, et repères de notification réinitialisés.
         assertEquals(false, s.trackingEnabled)
+        assertEquals(false, s.notifyInitialized)
+        assertEquals(0L, s.notifiedMessagesAt)
+        assertEquals(0L, s.notifiedCommentId)
+        assertEquals(0L, s.lastSeenCommentId)
         assertEquals("https://voyage.exemple.fr", s.serverUrl)
     }
 }

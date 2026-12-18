@@ -25,9 +25,11 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -65,7 +67,12 @@ fun ThreadsScreen(
                 modifier = Modifier.padding(vertical = 12.dp),
             )
             if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-            state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            state.error?.let {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onLoad) { Text("Réessayer") }
+                }
+            }
             if (!state.loading && state.error == null && state.threads.isEmpty()) {
                 Text(
                     "Pas encore de message.",
@@ -116,12 +123,19 @@ private fun ThreadRow(t: ThreadDto, onClick: () -> Unit) {
 @Composable
 fun ThreadScreen(
     state: ThreadState,
+    onRetry: () -> Unit,
     onReply: (String) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var draft by rememberSaveable(state.visitorId) { mutableStateOf("") }
-    LaunchedEffect(state.sent) { if (state.sent > 0) draft = "" }
+    var lastClearedSent by rememberSaveable(state.visitorId) { mutableIntStateOf(state.sent) }
+    LaunchedEffect(state.sent) {
+        if (state.sent > lastClearedSent) {
+            draft = ""
+            lastClearedSent = state.sent
+        }
+    }
     val list = rememberLazyListState()
     LaunchedEffect(state.messages.size) {
         if (state.messages.isNotEmpty()) list.animateScrollToItem(state.messages.size)
@@ -142,7 +156,12 @@ fun ThreadScreen(
             items(state.messages, key = { it.id }) { m -> Bubble(m) }
             item { }
         }
-        state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        state.error?.let {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
+                if (state.messages.isEmpty()) TextButton(onClick = onRetry) { Text("Réessayer") }
+            }
+        }
         if (state.visitor?.blocked == true) {
             Text(
                 "Ce compte est bloqué : il ne verra pas vos réponses.",

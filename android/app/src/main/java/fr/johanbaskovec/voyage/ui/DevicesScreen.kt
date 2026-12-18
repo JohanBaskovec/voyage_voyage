@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -19,7 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,7 +37,8 @@ fun DevicesScreen(
     modifier: Modifier = Modifier,
 ) {
     LaunchedEffect(Unit) { onLoad() }
-    var toRevoke by remember { mutableStateOf<DeviceDto?>(null) }
+    var toRevokeId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val toRevoke = toRevokeId?.let { id -> state.devices.find { it.id == id } }
 
     Column(modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 24.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -49,19 +51,24 @@ fun DevicesScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(vertical = 12.dp),
         )
-        if (state.loading) LinearProgressIndicator()
-        state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (state.loading || state.revoking != null) LinearProgressIndicator(Modifier.fillMaxWidth())
+        state.error?.let {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
+                TextButton(onClick = onLoad) { Text("Réessayer") }
+            }
+        }
 
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             items(state.devices, key = { it.id }) { d ->
-                DeviceRow(d, onRevoke = { toRevoke = d })
+                DeviceRow(d, busy = state.revoking != null, onRevoke = { toRevokeId = d.id })
             }
         }
     }
 
     toRevoke?.let { d ->
         AlertDialog(
-            onDismissRequest = { toRevoke = null },
+            onDismissRequest = { toRevokeId = null },
             title = { Text("Déconnecter « ${d.name} » ?") },
             text = {
                 Text(
@@ -75,16 +82,16 @@ fun DevicesScreen(
             confirmButton = {
                 TextButton(onClick = {
                     onRevoke(d.id)
-                    toRevoke = null
+                    toRevokeId = null
                 }) { Text("Déconnecter") }
             },
-            dismissButton = { TextButton(onClick = { toRevoke = null }) { Text("Annuler") } },
+            dismissButton = { TextButton(onClick = { toRevokeId = null }) { Text("Annuler") } },
         )
     }
 }
 
 @Composable
-private fun DeviceRow(d: DeviceDto, onRevoke: () -> Unit) {
+private fun DeviceRow(d: DeviceDto, busy: Boolean, onRevoke: () -> Unit) {
     val revoked = d.revokedAt != null
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -104,7 +111,7 @@ private fun DeviceRow(d: DeviceDto, onRevoke: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            if (!revoked) TextButton(onClick = onRevoke) { Text("Déconnecter") }
+            if (!revoked) TextButton(onClick = onRevoke, enabled = !busy) { Text("Déconnecter") }
         }
     }
 }

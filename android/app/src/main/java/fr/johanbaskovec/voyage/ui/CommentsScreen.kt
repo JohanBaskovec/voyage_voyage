@@ -23,8 +23,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,11 +50,25 @@ fun CommentsScreen(
     actions: CommentsActions,
     modifier: Modifier = Modifier,
 ) {
-    LaunchedEffect(Unit) { actions.onLoad() }
-    var replyTo by remember { mutableStateOf<CommentDto?>(null) }
-    var toDelete by remember { mutableStateOf<CommentDto?>(null) }
+    var loadedOnce by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (!loadedOnce) {
+            loadedOnce = true
+            actions.onLoad()
+        }
+    }
+    var replyToId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var toDeleteId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var lastClosedSent by rememberSaveable { mutableIntStateOf(state.sent) }
+    val replyTo = replyToId?.let { id -> state.comments.find { it.id == id } }
+    val toDelete = toDeleteId?.let { id -> state.comments.find { it.id == id } }
     // Le dialogue de réponse se ferme une fois la réponse publiée.
-    LaunchedEffect(state.sent) { replyTo = null }
+    LaunchedEffect(state.sent) {
+        if (state.sent > lastClosedSent) {
+            replyToId = null
+            lastClosedSent = state.sent
+        }
+    }
 
     LazyColumn(
         modifier.fillMaxSize(),
@@ -72,6 +87,7 @@ fun CommentsScreen(
             if (state.error != null && replyTo == null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(state.error, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
+                    TextButton(onClick = actions.onLoad) { Text("Réessayer") }
                     TextButton(onClick = actions.onDismissError) { Text("OK") }
                 }
             }
@@ -87,8 +103,9 @@ fun CommentsScreen(
             CommentRow(
                 c,
                 isNew = c.id > state.lastSeen && !c.isAuthor,
-                onReply = { replyTo = c },
-                onDelete = { toDelete = c },
+                busy = state.deleting != null,
+                onReply = { replyToId = c.id },
+                onDelete = { toDeleteId = c.id },
                 onOpen = { actions.onOpenOnSite(c.postId) },
             )
         }
@@ -102,7 +119,7 @@ fun CommentsScreen(
             error = state.error,
             onSend = { actions.onReply(c.postId, it) },
             onDismiss = {
-                replyTo = null
+                replyToId = null
                 actions.onDismissError()
             },
         )
@@ -110,22 +127,29 @@ fun CommentsScreen(
 
     toDelete?.let { c ->
         AlertDialog(
-            onDismissRequest = { toDelete = null },
+            onDismissRequest = { toDeleteId = null },
             title = { Text("Supprimer ce commentaire ?") },
             text = { Text("« ${c.body.take(140)} » de ${c.author} disparaîtra du site.") },
             confirmButton = {
                 TextButton(onClick = {
                     actions.onDelete(c.id)
-                    toDelete = null
+                    toDeleteId = null
                 }) { Text("Supprimer") }
             },
-            dismissButton = { TextButton(onClick = { toDelete = null }) { Text("Annuler") } },
+            dismissButton = { TextButton(onClick = { toDeleteId = null }) { Text("Annuler") } },
         )
     }
 }
 
 @Composable
-private fun CommentRow(c: CommentDto, isNew: Boolean, onReply: () -> Unit, onDelete: () -> Unit, onOpen: () -> Unit) {
+private fun CommentRow(
+    c: CommentDto,
+    isNew: Boolean,
+    busy: Boolean,
+    onReply: () -> Unit,
+    onDelete: () -> Unit,
+    onOpen: () -> Unit,
+) {
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
         Column(Modifier.padding(start = 16.dp, top = 12.dp, end = 8.dp, bottom = 2.dp)) {
             Text(
@@ -147,7 +171,7 @@ private fun CommentRow(c: CommentDto, isNew: Boolean, onReply: () -> Unit, onDel
             Row {
                 TextButton(onClick = onReply) { Text("Répondre") }
                 TextButton(onClick = onOpen) { Text("Voir le post") }
-                TextButton(onClick = onDelete) { Text("Supprimer") }
+                TextButton(onClick = onDelete, enabled = !busy) { Text("Supprimer") }
             }
         }
     }
@@ -162,7 +186,7 @@ private fun ReplyDialog(
     onSend: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var text by remember { mutableStateOf("") }
+    var text by rememberSaveable(comment.id) { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Répondre à ${comment.author}") },

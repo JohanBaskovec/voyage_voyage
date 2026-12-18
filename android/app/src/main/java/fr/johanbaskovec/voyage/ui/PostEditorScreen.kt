@@ -2,11 +2,9 @@ package fr.johanbaskovec.voyage.ui
 
 import android.text.format.DateUtils
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -47,8 +47,9 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,13 +57,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import fr.johanbaskovec.voyage.R
@@ -71,6 +73,7 @@ import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
+import java.util.Locale
 
 /** Actions de l'éditeur (voir [PostsViewModel]). */
 class EditorActions(
@@ -79,7 +82,7 @@ class EditorActions(
     val onPublishNow: (Boolean) -> Unit,
     val onDate: (Long) -> Unit,
     val onPlace: (Double, Double) -> Unit,
-    val onAddPhotos: (List<android.net.Uri>) -> Unit,
+    val onPickPhotos: () -> Unit,
     val onCaption: (String, String) -> Unit,
     val onRemovePhoto: (String) -> Unit,
     val onPhotoFirst: (String) -> Unit,
@@ -97,17 +100,13 @@ fun PostEditorScreen(
     actions: EditorActions,
     modifier: Modifier = Modifier,
 ) {
-    var pickingPlace by remember { mutableStateOf(false) }
-    var confirmLeave by remember { mutableStateOf(false) }
-    var confirmDelete by remember { mutableStateOf(false) }
-    var editingPhoto by remember { mutableStateOf<String?>(null) }
-    var pickingDate by remember { mutableStateOf(false) }
+    var pickingPlace by rememberSaveable { mutableStateOf(false) }
+    var confirmLeave by rememberSaveable { mutableStateOf(false) }
+    var confirmDelete by rememberSaveable { mutableStateOf(false) }
+    var editingPhoto by rememberSaveable { mutableStateOf<String?>(null) }
+    var pickingDate by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(state.saved) { if (state.saved) actions.onClose() }
-
-    val pickPhotos = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickMultipleVisualMedia(30),
-    ) { uris -> actions.onAddPhotos(uris) }
 
     BackHandler(enabled = !pickingPlace) {
         if (state.changed) confirmLeave = true else actions.onClose()
@@ -131,6 +130,7 @@ fun PostEditorScreen(
     Column(
         modifier
             .fillMaxSize()
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(bottom = 32.dp),
     ) {
@@ -147,7 +147,7 @@ fun PostEditorScreen(
                 modifier = Modifier.weight(1f),
             )
             if (!state.isNew) {
-                IconButton(onClick = { confirmDelete = true }) {
+                IconButton(onClick = { confirmDelete = true }, enabled = !state.saving) {
                     Icon(painterResource(R.drawable.ic_delete), contentDescription = "Supprimer")
                 }
             }
@@ -162,9 +162,7 @@ fun PostEditorScreen(
         ) {
             item {
                 Surface(
-                    onClick = {
-                        pickPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-                    },
+                    onClick = actions.onPickPhotos,
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.secondaryContainer,
                     modifier = Modifier.size(112.dp),
@@ -379,7 +377,8 @@ fun PostEditorScreen(
 }
 
 private fun editorPhotoModel(photo: EditorPhoto, serverUrl: String, thumb: Boolean): Any? =
-    photo.localPath?.let(::File) ?: (if (thumb) photo.thumbUrl else photo.url)?.let { serverUrl + it }
+    photo.localPath?.let(::File)?.takeIf { it.isFile }
+        ?: (if (thumb) photo.thumbUrl else photo.url)?.let { serverUrl + it }
 
 @Composable
 private fun PlacePicker(
@@ -390,20 +389,39 @@ private fun PlacePicker(
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var current by remember { mutableStateOf(lat to lon) }
+    var currentLat by rememberSaveable { mutableDoubleStateOf(lat) }
+    var currentLon by rememberSaveable { mutableDoubleStateOf(lon) }
     BackHandler(onBack = onCancel)
     Box(modifier.fillMaxSize()) {
-        PlaceMap(lat, lon, Modifier.fillMaxSize(), zoom = zoom, onMoved = { a, b -> current = a to b })
+        PlaceMap(
+            lat = currentLat,
+            lon = currentLon,
+            modifier = Modifier.fillMaxSize(),
+            zoom = zoom,
+            onMoved = { a, b ->
+                currentLat = a
+                currentLon = b
+            },
+        )
         Surface(
             shape = RoundedCornerShape(16.dp),
             shadowElevation = 6.dp,
             modifier = Modifier.align(Alignment.TopCenter).padding(16.dp),
         ) {
-            Text(
-                "Déplacez la carte pour placer l'épingle",
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-            )
+            Column(
+                Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    "Déplacez la carte pour placer l'épingle",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    String.format(Locale.US, "%.4f, %.4f", currentLat, currentLon),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
         Row(
             Modifier.align(Alignment.BottomCenter).padding(20.dp),
@@ -415,7 +433,7 @@ private fun PlacePicker(
                     containerColor = MaterialTheme.colorScheme.surface,
                 ),
             ) { Text("Annuler") }
-            Button(onClick = { onDone(current.first, current.second) }) { Text("Valider ce lieu") }
+            Button(onClick = { onDone(currentLat, currentLon) }) { Text("Valider ce lieu") }
         }
     }
 }
@@ -433,14 +451,21 @@ private fun PhotoDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 AsyncImage(
                     model = editorPhotoModel(photo, serverUrl, thumb = false),
                     contentDescription = photo.caption,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(if (photo.width > 0 && photo.height > 0) photo.width.toFloat() / photo.height else 1.5f)
+                        .heightIn(max = 260.dp)
+                        .aspectRatio(
+                            if (photo.width > 0 && photo.height > 0) photo.width.toFloat() / photo.height else 1.5f,
+                            matchHeightConstraintsFirst = true,
+                        )
                         .clip(RoundedCornerShape(10.dp)),
                 )
                 if (photo.isVideo) {
@@ -523,12 +548,15 @@ fun formatDuration(ms: Long): String {
 
 @Composable
 private fun MarkdownToolbar(value: TextFieldValue, onChange: (TextFieldValue) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        ToolButton("G", weight = FontWeight.Bold) { onChange(value.wrap("**", "texte en gras")) }
-        ToolButton("I", style = FontStyle.Italic) { onChange(value.wrap("*", "texte en italique")) }
+    Row(
+        Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        ToolButton("G", description = "Gras", weight = FontWeight.Bold) { onChange(value.wrap("**", "texte en gras")) }
+        ToolButton("I", description = "Italique", style = FontStyle.Italic) { onChange(value.wrap("*", "texte en italique")) }
         ToolButton("Titre") { onChange(value.prefixLines("## ")) }
         ToolButton("• Liste") { onChange(value.prefixLines("- ")) }
-        ToolButton("❝") { onChange(value.prefixLines("> ")) }
+        ToolButton("❝", description = "Citation") { onChange(value.prefixLines("> ")) }
         ToolButton("Lien") { onChange(value.link()) }
     }
 }
@@ -536,6 +564,7 @@ private fun MarkdownToolbar(value: TextFieldValue, onChange: (TextFieldValue) ->
 @Composable
 private fun ToolButton(
     label: String,
+    description: String? = null,
     weight: FontWeight? = null,
     style: FontStyle? = null,
     onClick: () -> Unit,
@@ -543,6 +572,7 @@ private fun ToolButton(
     TextButton(
         onClick = onClick,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp),
+        modifier = if (description != null) Modifier.semantics { contentDescription = description } else Modifier,
     ) {
         Text(label, fontWeight = weight, fontStyle = style)
     }
@@ -563,7 +593,8 @@ internal fun TextFieldValue.prefixLines(prefix: String): TextFieldValue {
     val lineStart = text.lastIndexOf('\n', (selection.min - 1).coerceAtLeast(0)).let {
         if (selection.min == 0) 0 else it + 1
     }
-    val end = selection.max
+    // Une sélection se terminant juste après un saut de ligne ne doit pas préfixer la ligne suivante.
+    val end = if (selection.max > lineStart && text[selection.max - 1] == '\n') selection.max - 1 else selection.max
     val lines = text.substring(lineStart, end).split('\n')
     val replaced = lines.joinToString("\n") { prefix + it }
     val newText = text.substring(0, lineStart) + replaced + text.substring(end)

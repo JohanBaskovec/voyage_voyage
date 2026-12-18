@@ -102,6 +102,23 @@ class DatabaseMigrationTest {
         room.close()
     }
 
+    @Test
+    fun version4To5AddsPointsIndices() {
+        helper.createDatabase(name, 4).use { db ->
+            db.execSQL(
+                "INSERT INTO points (clientId, recordedAt, lat, lon, accuracy, synced, activity) " +
+                    "VALUES ('pt1', 1000, 43.3, -0.37, 12.0, 0, 'walking')",
+            )
+        }
+        helper.runMigrationsAndValidate(name, 5, true, AppDatabase.MIGRATION_4_5).close()
+        val room = openWithRoom()
+        runBlocking {
+            val point = room.points().unsynced(10).single()
+            assertEquals("walking", point.activity)
+        }
+        room.close()
+    }
+
     private fun openWithRoom(): AppDatabase =
         Room.databaseBuilder(ApplicationProvider.getApplicationContext(), AppDatabase::class.java, name)
             .addMigrations(*AppDatabase.MIGRATIONS)
