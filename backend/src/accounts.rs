@@ -239,13 +239,13 @@ async fn join_check(
     Json(req): Json<TokenIn>,
 ) -> AppResult<Response> {
     let ip_key = format!("join:{}", ip.map(|i| i.to_string()).unwrap_or_default());
-    if state.login_limiter.is_blocked(&ip_key) {
+    if !state.login_limiter.try_acquire(&ip_key) {
         return Err(AppError::TooManyRequests);
     }
     let Some(inv) = valid_invite(&state, &req.token).await? else {
-        state.login_limiter.record_failure(&ip_key);
         return Err(AppError::NotFound);
     };
+    state.login_limiter.unrecord_one(&ip_key);
     let body = match inv.user_id {
         None => json!({ "kind": "invite" }),
         Some(_) => json!({
@@ -275,13 +275,13 @@ async fn join(
 ) -> AppResult<Response> {
     require_same_origin(&state, &headers)?;
     let ip_key = format!("join:{}", ip.map(|i| i.to_string()).unwrap_or_default());
-    if state.login_limiter.is_blocked(&ip_key) {
+    if !state.login_limiter.try_acquire(&ip_key) {
         return Err(AppError::TooManyRequests);
     }
     let Some(inv) = valid_invite(&state, &req.token).await? else {
-        state.login_limiter.record_failure(&ip_key);
         return Err(AppError::NotFound);
     };
+    state.login_limiter.unrecord_one(&ip_key);
     if auth::validate_password(&req.password).is_err() {
         return Err(bad("weak_password"));
     }

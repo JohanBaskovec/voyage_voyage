@@ -116,11 +116,15 @@ pub fn clean_display_name(name: &str) -> Option<String> {
 static AUTH_SEMAPHORE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
 pub async fn hash_password_async(password: String) -> anyhow::Result<String> {
-    let _permit = AUTH_SEMAPHORE
+    let permit = AUTH_SEMAPHORE
         .acquire()
         .await
         .map_err(|e| anyhow!("auth semaphore closed: {e}"))?;
-    tokio::task::spawn_blocking(move || hash_password(&password)).await?
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        hash_password(&password)
+    })
+    .await?
 }
 
 pub async fn create_user(
@@ -190,11 +194,15 @@ pub async fn check_credentials(
         .unwrap_or_else(|| dummy_hash().to_owned());
     let password = password.to_owned();
     let valid = {
-        let _permit = AUTH_SEMAPHORE
+        let permit = AUTH_SEMAPHORE
             .acquire()
             .await
             .map_err(|e| anyhow!("auth semaphore closed: {e}"))?;
-        tokio::task::spawn_blocking(move || verify_password(&password, &stored_hash)).await?
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            verify_password(&password, &stored_hash)
+        })
+        .await?
     };
 
     Ok(match row {
