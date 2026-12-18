@@ -20,6 +20,7 @@ import fr.johanbaskovec.voyage.data.VideoTooLongException
 import fr.johanbaskovec.voyage.sync.SyncScheduler
 import fr.johanbaskovec.voyage.tracking.PermissionState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -126,7 +127,7 @@ class PostsViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun cleanupAbandoned(state: EditorState?) {
-        if (state != null && !state.saved) {
+        if (state != null && !state.saved && !state.saving) {
             viewModelScope.launch {
                 val kept = dao.photosOf(state.clientId).mapTo(HashSet()) { it.clientId }
                 state.photos.filter { it.clientId !in kept }.forEach { it.deleteFiles() }
@@ -163,6 +164,7 @@ class PostsViewModel(app: Application) : AndroidViewModel(app) {
         val previous = _editor.value
         if (previous != null) {
             cancelImports()
+            if (loadDraft()?.clientId == previous.clientId) clearDraft()
             cleanupAbandoned(previous)
         }
 
@@ -324,8 +326,8 @@ class PostsViewModel(app: Application) : AndroidViewModel(app) {
             if (it?.clientId == state.clientId) it.copy(importing = it.importing + chosen.size) else it
         }
         val prev = importJobs.lastOrNull()
-        lateinit var job: Job
-        job = viewModelScope.launch {
+        var job: Job? = null
+        job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
                 prev?.join()
                 var failed = 0
@@ -400,10 +402,11 @@ class PostsViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
             } finally {
-                importJobs.remove(job)
+                job?.let(importJobs::remove)
             }
         }
         importJobs.add(job)
+        job.start()
     }
 
     /** Enregistre sur le téléphone, puis envoie dès que possible. */
@@ -484,7 +487,12 @@ class PostsViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun retrySync() = SyncScheduler.syncAfterEdit(getApplication())
+    fun retrySync() {
+        viewModelScope.launch {
+            dao.clearSyncErrors()
+            SyncScheduler.syncAfterEdit(getApplication())
+        }
+    }
 
     private fun saveDraft(state: EditorState) {
         val draft = SavedDraft(

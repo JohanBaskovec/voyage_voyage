@@ -135,7 +135,7 @@ class MainActivity : ComponentActivity() {
                     if (!loggedIn) return@LaunchedEffect
                     val target = i.getStringExtra(Notifier.EXTRA_SCREEN)
                     val visitor = i.getLongExtra(Notifier.EXTRA_VISITOR, 0L)
-                    val editorBusy = postsVm.editor.value?.let { it.changed || it.importing > 0 } == true
+                    val editorBusy = postsVm.editor.value?.let { it.changed || it.importing > 0 || it.saving } == true
                     if (target != null && screen == "editor" && editorBusy) {
                         pendingNotifScreen = target
                         pendingNotifVisitor = visitor

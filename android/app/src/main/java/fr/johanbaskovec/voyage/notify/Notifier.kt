@@ -76,7 +76,13 @@ object Notifier {
         if (inbox.unreadMessages == 0) cancelAllMessages(context)
         plan.readThreads.forEach { cancelThread(context, it) }
         plan.messages.forEach { notifyMessage(context, it) }
-        if (plan.messages.isNotEmpty()) syncMessagesSummary(context, plan.messages.size)
+        if (plan.messages.isNotEmpty()) {
+            syncMessagesSummary(
+                context,
+                newlyPostedIds = plan.messages.mapTo(HashSet()) { messageId(it.visitorId) },
+                canceledIds = plan.readThreads.mapTo(HashSet()) { messageId(it) },
+            )
+        }
         if (plan.comments.isNotEmpty()) notifyComments(context, plan.comments)
         store.setNotified(plan.state.messagesAt, plan.state.commentId)
         if (plan.messages.isNotEmpty() || plan.comments.isNotEmpty()) {
@@ -85,10 +91,11 @@ object Notifier {
     }
 
     fun cancelThread(context: Context, visitorId: Long) {
-        NotificationManagerCompat.from(context).cancel(messageId(visitorId))
+        val id = messageId(visitorId)
+        NotificationManagerCompat.from(context).cancel(id)
         val manager = context.getSystemService(NotificationManager::class.java)
         val remaining = manager.activeNotifications.count {
-            it.notification.group == GROUP_MESSAGES && it.id != MESSAGES_SUMMARY_ID
+            it.notification.group == GROUP_MESSAGES && it.id != MESSAGES_SUMMARY_ID && it.id != id
         }
         if (remaining <= 1) manager.cancel(MESSAGES_SUMMARY_ID)
     }
@@ -109,12 +116,13 @@ object Notifier {
             .forEach { manager.cancel(it.id) }
     }
 
-    private fun syncMessagesSummary(context: Context, newlyPosted: Int) {
+    private fun syncMessagesSummary(context: Context, newlyPostedIds: Set<Int>, canceledIds: Set<Int>) {
         val manager = context.getSystemService(NotificationManager::class.java)
-        val activeChildren = manager.activeNotifications.count {
-            it.notification.group == GROUP_MESSAGES && it.id != MESSAGES_SUMMARY_ID
-        }
-        if (activeChildren > 1 || newlyPosted > 1) {
+        val ids = manager.activeNotifications
+            .filter { it.notification.group == GROUP_MESSAGES && it.id != MESSAGES_SUMMARY_ID && it.id !in canceledIds }
+            .mapTo(HashSet()) { it.id }
+        ids.addAll(newlyPostedIds)
+        if (ids.size > 1) {
             notifyMessagesSummary(context)
         }
     }

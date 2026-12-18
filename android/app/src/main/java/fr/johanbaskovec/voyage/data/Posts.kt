@@ -167,6 +167,9 @@ interface PostDao {
     @Query("UPDATE posts SET syncError = :error WHERE clientId = :clientId")
     suspend fun setSyncError(clientId: String, error: String?)
 
+    @Query("UPDATE posts SET syncError = NULL WHERE syncError IS NOT NULL")
+    suspend fun clearSyncErrors()
+
     /** Remplace un post et ses photos (enregistrement depuis l'éditeur ou le serveur). */
     @Transaction
     suspend fun save(post: PostEntity, photos: List<PostPhotoEntity>) {

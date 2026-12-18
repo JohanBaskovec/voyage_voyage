@@ -37,10 +37,6 @@ class TokenStore(context: Context) {
     @Volatile
     private var cached: String? = null
 
-    /** Vrai si la clé du Keystore a été définitivement invalidée et le jeton effacé. */
-    val wasInvalidated: Boolean
-        get() = prefs.getBoolean(PREF_INVALIDATED, false)
-
     fun read(): TokenRead = synchronized(lock) {
         cached?.let { return TokenRead.Present(it) }
         val stored = prefs.getString(PREF_TOKEN, null)

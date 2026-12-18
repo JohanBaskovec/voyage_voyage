@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import fr.johanbaskovec.voyage.container
 import fr.johanbaskovec.voyage.data.AppSettings
 import fr.johanbaskovec.voyage.data.PointEntity
+import fr.johanbaskovec.voyage.data.TokenRead
 import fr.johanbaskovec.voyage.net.ApiException
 import fr.johanbaskovec.voyage.net.DeviceDto
 import fr.johanbaskovec.voyage.net.StatsDto
@@ -104,14 +105,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _publication = MutableStateFlow(PublicationState())
     val publication: StateFlow<PublicationState> = _publication.asStateFlow()
 
-    private suspend fun readToken(): String? = when (val read = c.tokens.readAsync()) {
-        is fr.johanbaskovec.voyage.data.TokenRead.Present -> read.token
-        fr.johanbaskovec.voyage.data.TokenRead.Invalidated -> {
-            if (c.settings.current().username != null) c.settings.setNeedsLogin()
-            null
+    private suspend fun readToken(): TokenRead {
+        val read = c.tokens.readAsync()
+        if (read is TokenRead.Invalidated && c.settings.current().username != null) {
+            c.settings.setNeedsLogin()
         }
-        fr.johanbaskovec.voyage.data.TokenRead.Empty,
-        fr.johanbaskovec.voyage.data.TokenRead.TransientError -> null
+        return read
     }
 
     private suspend fun handleUnauthorized(e: Throwable) {
@@ -122,7 +121,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadPublication() {
         viewModelScope.launch {
-            val token = readToken() ?: return@launch
+            val token = when (val read = readToken()) {
+                is TokenRead.Present -> read.token
+                TokenRead.TransientError -> {
+                    _publication.update { it.copy(error = KEYSTORE_TRANSIENT_ERROR) }
+                    return@launch
+                }
+                TokenRead.Empty, TokenRead.Invalidated -> return@launch
+            }
             try {
                 val res = c.api.siteSettings(c.settings.current().serverUrl, token)
                 _publication.update { cur ->
@@ -144,10 +150,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val previous = _publication.value
         _publication.value = previous.copy(hours = hours, saving = true, error = null)
         viewModelScope.launch {
-            val token = readToken()
-            if (token == null) {
-                _publication.value = previous
-                return@launch
+            val token = when (val read = readToken()) {
+                is TokenRead.Present -> read.token
+                TokenRead.TransientError -> {
+                    _publication.value = previous.copy(saving = false, error = KEYSTORE_TRANSIENT_ERROR)
+                    return@launch
+                }
+                TokenRead.Empty, TokenRead.Invalidated -> {
+                    _publication.value = previous
+                    return@launch
+                }
             }
             var ok = false
             _publication.value = try {
@@ -172,10 +184,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val previous = _publication.value
         _publication.value = previous.copy(tripStart = date, saving = true, tripStartError = null)
         viewModelScope.launch {
-            val token = readToken()
-            if (token == null) {
-                _publication.value = previous
-                return@launch
+            val token = when (val read = readToken()) {
+                is TokenRead.Present -> read.token
+                TokenRead.TransientError -> {
+                    _publication.value = previous.copy(saving = false, tripStartError = KEYSTORE_TRANSIENT_ERROR)
+                    return@launch
+                }
+                TokenRead.Empty, TokenRead.Invalidated -> {
+                    _publication.value = previous
+                    return@launch
+                }
             }
             var ok = false
             _publication.value = try {
@@ -264,10 +282,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun loadDevices() {
         _devices.update { it.copy(loading = true, error = null) }
         viewModelScope.launch {
-            val token = readToken()
-            if (token == null) {
-                _devices.update { it.copy(loading = false) }
-                return@launch
+            val token = when (val read = readToken()) {
+                is TokenRead.Present -> read.token
+                TokenRead.TransientError -> {
+                    _devices.update { it.copy(loading = false, error = KEYSTORE_TRANSIENT_ERROR) }
+                    return@launch
+                }
+                TokenRead.Empty, TokenRead.Invalidated -> {
+                    _devices.update { it.copy(loading = false) }
+                    return@launch
+                }
             }
             val serverUrl = c.settings.current().serverUrl
             try {
@@ -288,10 +312,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (_devices.value.revoking != null) return
         _devices.update { it.copy(revoking = id, error = null) }
         viewModelScope.launch {
-            val token = readToken()
-            if (token == null) {
-                _devices.update { it.copy(revoking = null) }
-                return@launch
+            val token = when (val read = readToken()) {
+                is TokenRead.Present -> read.token
+                TokenRead.TransientError -> {
+                    _devices.update { it.copy(revoking = null, error = KEYSTORE_TRANSIENT_ERROR) }
+                    return@launch
+                }
+                TokenRead.Empty, TokenRead.Invalidated -> {
+                    _devices.update { it.copy(revoking = null) }
+                    return@launch
+                }
             }
             try {
                 c.api.revokeDevice(c.settings.current().serverUrl, token, id)
@@ -352,5 +382,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _publication.value = PublicationState()
         _stats.value = StatsState()
         _login.value = LoginState()
+    }
+
+    private companion object {
+        const val KEYSTORE_TRANSIENT_ERROR = "Clé de session temporairement indisponible, réessayez."
     }
 }

@@ -151,4 +151,52 @@ class PostsViewModelTest {
         assertEquals("Titre corrigé", stored.title)
         assertTrue(stored.dirty)
     }
+
+    @Test
+    fun retrySyncClearsSyncErrorsSoDirtyPostsAreRetried() {
+        val dao = app.container.database.posts()
+        val clientId = "post-sync-error"
+        kotlinx.coroutines.runBlocking {
+            dao.save(
+                fr.johanbaskovec.voyage.data.PostEntity(
+                    clientId = clientId,
+                    title = "En échec",
+                    body = "Texte",
+                    lat = 45.0,
+                    lon = 3.0,
+                    happenedAt = 1_700_000_000_000L,
+                    updatedAt = 1_700_000_000_000L,
+                    dirty = true,
+                    syncError = "Erreur temporaire",
+                ),
+                emptyList(),
+            )
+            assertTrue(dao.dirty().none { it.post.clientId == clientId })
+        }
+
+        val vm = PostsViewModel(app)
+        vm.retrySync()
+        repeat(40) {
+            shadowOf(Looper.getMainLooper()).idle()
+            val p = kotlinx.coroutines.runBlocking { dao.getPost(clientId) }
+            if (p?.syncError == null) return@repeat
+            Thread.sleep(25)
+        }
+
+        val retried = kotlinx.coroutines.runBlocking { dao.getPost(clientId) }
+        assertNotNull(retried)
+        assertNull(retried!!.syncError)
+        assertTrue(kotlinx.coroutines.runBlocking { dao.dirty().any { it.post.clientId == clientId } })
+    }
+
+    @Test
+    fun openingAnotherPostClearsPreviousDraft() {
+        val vm = PostsViewModel(app)
+        vm.open(null)
+        vm.setTitle("Ancien brouillon")
+        assertNotNull(app.getSharedPreferences("post_draft", Context.MODE_PRIVATE).getString("draft", null))
+
+        vm.open("autre-post-inexistant")
+        assertNull(app.getSharedPreferences("post_draft", Context.MODE_PRIVATE).getString("draft", null))
+    }
 }

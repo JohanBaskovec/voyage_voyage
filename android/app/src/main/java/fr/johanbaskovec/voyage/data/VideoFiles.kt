@@ -23,6 +23,7 @@ import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -123,8 +124,10 @@ object VideoFiles {
                 }
             }
         } catch (t: Throwable) {
-            tmp.delete()
-            output.delete()
+            withContext(NonCancellable + Dispatchers.IO) {
+                tmp.delete()
+                output.delete()
+            }
             throw t
         }
     }
