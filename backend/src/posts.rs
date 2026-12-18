@@ -168,7 +168,7 @@ async fn upload_photo(
         tokio::task::spawn_blocking(move || photos::save(&dir, &name, &processed)).await??;
     }
 
-    let inserted = sqlx::query(
+    let inserted = match sqlx::query(
         "INSERT INTO photos (client_id, user_id, file, width, height, created_at)
          SELECT ?, ?, ?, ?, ?, ?
          WHERE NOT EXISTS (SELECT 1 FROM photos WHERE client_id = ?)",
@@ -181,7 +181,15 @@ async fn upload_photo(
     .bind(now_ms())
     .bind(&q.client_id)
     .execute(&state.db)
-    .await?;
+    .await
+    {
+        Ok(res) => res,
+        Err(err) => {
+            let (dir, name) = (dir.clone(), name.clone());
+            let _ = tokio::task::spawn_blocking(move || photos::remove(&dir, &name)).await;
+            return Err(err.into());
+        }
+    };
     if inserted.rows_affected() == 0 {
         // Envoi simultané du même fichier : on garde le premier.
         let (dir, name) = (dir.clone(), name.clone());

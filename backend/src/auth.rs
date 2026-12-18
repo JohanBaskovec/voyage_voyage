@@ -112,6 +112,17 @@ pub fn clean_display_name(name: &str) -> Option<String> {
     ok.then_some(name)
 }
 
+/// Limite le nombre de hachages Argon2id simultanés (≈ 19 Mo chacun) contre les pics mémoire.
+static AUTH_SEMAPHORE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+pub async fn hash_password_async(password: String) -> anyhow::Result<String> {
+    let _permit = AUTH_SEMAPHORE
+        .acquire()
+        .await
+        .map_err(|e| anyhow!("auth semaphore closed: {e}"))?;
+    tokio::task::spawn_blocking(move || hash_password(&password)).await?
+}
+
 pub async fn create_user(
     db: &SqlitePool,
     username: &str,
@@ -121,8 +132,7 @@ pub async fn create_user(
 ) -> anyhow::Result<i64> {
     validate_username(username).map_err(|e| anyhow!(e))?;
     validate_password(password).map_err(|e| anyhow!(e))?;
-    let password = password.to_owned();
-    let hash = tokio::task::spawn_blocking(move || hash_password(&password)).await??;
+    let hash = hash_password_async(password.to_owned()).await?;
     let id = sqlx::query_scalar(
         "INSERT INTO users (username, display_name, password_hash, role, created_at)
          VALUES (?, ?, ?, ?, ?) RETURNING id",
@@ -139,8 +149,7 @@ pub async fn create_user(
 
 pub async fn set_password(db: &SqlitePool, username: &str, password: &str) -> anyhow::Result<()> {
     validate_password(password).map_err(|e| anyhow!(e))?;
-    let password = password.to_owned();
-    let hash = tokio::task::spawn_blocking(move || hash_password(&password)).await??;
+    let hash = hash_password_async(password.to_owned()).await?;
     let mut tx = db.begin().await?;
     let user_id: Option<i64> =
         sqlx::query_scalar("UPDATE users SET password_hash = ? WHERE username = ? RETURNING id")
@@ -180,8 +189,13 @@ pub async fn check_credentials(
         .map(|r| r.4.clone())
         .unwrap_or_else(|| dummy_hash().to_owned());
     let password = password.to_owned();
-    let valid =
-        tokio::task::spawn_blocking(move || verify_password(&password, &stored_hash)).await?;
+    let valid = {
+        let _permit = AUTH_SEMAPHORE
+            .acquire()
+            .await
+            .map_err(|e| anyhow!("auth semaphore closed: {e}"))?;
+        tokio::task::spawn_blocking(move || verify_password(&password, &stored_hash)).await?
+    };
 
     Ok(match row {
         Some((id, username, display_name, role, _)) if valid => Some(User {
@@ -504,6 +518,16 @@ impl RateLimiter {
         }
         list.push(now);
         true
+    }
+
+    pub fn unrecord_one(&self, key: &str) {
+        let mut map = self.failures.lock().unwrap();
+        if let Some(list) = map.get_mut(key) {
+            list.pop();
+            if list.is_empty() {
+                map.remove(key);
+            }
+        }
     }
 
     pub fn reset(&self, key: &str) {

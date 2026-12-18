@@ -77,7 +77,12 @@ pub fn spawn_daily(
                 Ok(n) => tracing::info!("{n} orphan photos removed"),
                 Err(err) => tracing::error!("photo cleanup failed: {err:#}"),
             }
-            let stale = crate::videos::cleanup_stale_uploads(&upload_dir);
+            let stale = {
+                let dir = upload_dir.clone();
+                tokio::task::spawn_blocking(move || crate::videos::cleanup_stale_uploads(&dir))
+                    .await
+                    .unwrap_or(0)
+            };
             if stale > 0 {
                 tracing::info!("{stale} abandoned video uploads removed");
             }

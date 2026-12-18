@@ -40,6 +40,10 @@ pub struct AppState {
     pub db: SqlitePool,
     pub config: Arc<Config>,
     pub login_limiter: Arc<RateLimiter>,
+    /// Limite globale par IP (plus large que le couple IP+identifiant pour le NAT partagé).
+    pub ip_login_limiter: Arc<RateLimiter>,
+    /// Limite dédiée aux vérifications de mot de passe des comptes connectés (isolée du pool public).
+    pub pwd_limiter: Arc<RateLimiter>,
     /// Limite le débit des commentaires et des messages, par compte.
     pub action_limiter: Arc<RateLimiter>,
     pub track_cache: Arc<TrackCache>,
@@ -58,8 +62,12 @@ impl AppState {
             matcher,
             db,
             config: Arc::new(config),
-            // 10 échecs par quart d'heure, par IP et couple (IP, identifiant).
+            // 10 échecs par quart d'heure par couple (IP, identifiant) ou lien d'invitation.
             login_limiter: Arc::new(RateLimiter::new(10, Duration::from_secs(15 * 60))),
+            // 40 échecs par quart d'heure par IP (protège contre le spray sur plusieurs comptes).
+            ip_login_limiter: Arc::new(RateLimiter::new(40, Duration::from_secs(15 * 60))),
+            // 10 échecs par quart d'heure par compte connecté (changement/suppression de compte).
+            pwd_limiter: Arc::new(RateLimiter::new(10, Duration::from_secs(15 * 60))),
             // 20 commentaires ou messages par quart d'heure et par compte.
             action_limiter: Arc::new(RateLimiter::new(20, Duration::from_secs(15 * 60))),
             track_cache: Arc::new(TrackCache::default()),

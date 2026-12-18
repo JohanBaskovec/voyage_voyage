@@ -303,8 +303,9 @@ pub fn compute_cleaned(
         });
 
     // Le plus long séjour : on reste près du point d'arrivée ; il se termine
-    // au premier point visible trop loin.
+    // au premier point visible trop loin (ou à la dernière position connue pour un séjour en cours).
     let mut best: Option<Stay> = None;
+    let last_alive_at = alive.last().map(|p| p.recorded_at);
     let mut start = 0;
     while start < visible.len() {
         let anchor = &cleaned[visible[start]];
@@ -320,20 +321,31 @@ pub fn compute_cleaned(
             end += 1;
         }
         let from = anchor.recorded_at;
-        let until = visible
+        let upper = visible
             .get(end)
             .map(|&i| cleaned[i].recorded_at)
-            .unwrap_or_else(|| cleaned[visible[end - 1]].recorded_at);
-        let count = nights
-            .iter()
-            .filter(|&&(t, i)| t >= from && t <= until && !hidden(&cleaned[i]))
-            .count();
+            .or(last_alive_at)
+            .unwrap_or(from);
+        let mut count = 0usize;
+        let mut last_night_t = from;
+        for &(t, i) in &nights {
+            if t >= from
+                && t <= upper
+                && !hidden(&cleaned[i])
+                && haversine_m(anchor.lat, anchor.lon, cleaned[i].lat, cleaned[i].lon)
+                    <= STAY_RADIUS_M
+            {
+                count += 1;
+                last_night_t = last_night_t.max(t);
+            }
+        }
         if count > 0 && best.as_ref().is_none_or(|b| count > b.nights) {
+            let stay_end = last_night_t.max(cleaned[visible[end - 1]].recorded_at);
             best = Some(Stay {
                 lat: anchor.lat,
                 lon: anchor.lon,
                 from: date_of(from),
-                to: date_of(until),
+                to: date_of(stay_end),
                 nights: count,
                 departement: dep_name(visible[start]),
             });
@@ -569,5 +581,37 @@ mod tests {
         assert!(s.daily.is_empty());
         assert_eq!(s.departements.crossed, 0);
         assert_eq!(s.records, Records::default());
+    }
+
+    #[test]
+    fn longest_stay_counts_final_stay_and_ignores_privacy_zone_span() {
+        // Séjour immobile final de 2 nuits à Tours (sans repartir ensuite).
+        let mut p = Vec::new();
+        drive(&mut p, PARIS, TOURS, at(5, 10, 0), 90);
+        stay(&mut p, TOURS, at(5, 14, 0), at(7, 12, 0));
+        let s = compute(&p, &[], Paris, Extra::default(), &Paths::default());
+        let final_stay = s.records.longest_stay.as_ref().expect("séjour final");
+        assert_eq!(final_stay.nights, 2);
+        assert_eq!(final_stay.from.to_string(), "2027-01-05");
+        assert_eq!(final_stay.to.to_string(), "2027-01-07");
+
+        // 1 nuit à Orléans (5 → 6), puis 4 jours en zone floue à Tours (6 → 10), puis Blois le 10.
+        let mut q = Vec::new();
+        drive(&mut q, PARIS, ORLEANS, at(5, 10, 0), 90);
+        stay(&mut q, ORLEANS, at(5, 14, 0), at(6, 9, 0));
+        drive(&mut q, ORLEANS, TOURS, at(6, 10, 0), 60);
+        stay(&mut q, TOURS, at(6, 12, 0), at(10, 9, 0));
+        drive(&mut q, TOURS, BLOIS, at(10, 10, 0), 40);
+        let zone = Zone {
+            lat: TOURS.0,
+            lon: TOURS.1,
+            radius_m: 1_000.0,
+        };
+        let s2 = compute(&q, &[zone], Paris, Extra::default(), &Paths::default());
+        let stay_orleans = s2.records.longest_stay.as_ref().expect("séjour Orléans");
+        assert_eq!(stay_orleans.nights, 1);
+        assert_eq!(stay_orleans.departement.as_deref(), Some("Loiret"));
+        assert_eq!(stay_orleans.from.to_string(), "2027-01-05");
+        assert_eq!(stay_orleans.to.to_string(), "2027-01-06");
     }
 }

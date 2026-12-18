@@ -54,16 +54,20 @@ async fn login(
     let ip_str = ip.map(|i| i.to_string()).unwrap_or_default();
     let ip_key = format!("ip:{ip_str}");
     let pair_key = format!("ip_user:{ip_str}:{}", username.to_lowercase());
-    if state.login_limiter.is_blocked(&ip_key) || state.login_limiter.is_blocked(&pair_key) {
+    // Réserve l'essai de façon atomique avant Argon2id (supprime la fenêtre TOCTOU).
+    if !state.ip_login_limiter.try_acquire(&ip_key) {
+        return Err(AppError::TooManyRequests);
+    }
+    if !state.login_limiter.try_acquire(&pair_key) {
+        state.ip_login_limiter.unrecord_one(&ip_key);
         return Err(AppError::TooManyRequests);
     }
 
     let Some(user) = auth::check_credentials(&state.db, username, &req.password).await? else {
-        state.login_limiter.record_failure(&ip_key);
-        state.login_limiter.record_failure(&pair_key);
         tracing::warn!(?ip, username, "failed login");
         return Err(AppError::Unauthorized);
     };
+    state.ip_login_limiter.unrecord_one(&ip_key);
     state.login_limiter.reset(&pair_key);
 
     let device_name: String = req.device_name.trim().chars().take(64).collect();

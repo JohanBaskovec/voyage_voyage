@@ -470,11 +470,14 @@ struct Public {
 #[derive(Default)]
 pub struct TrackCache {
     value: std::sync::Mutex<Option<(Instant, Public)>>,
+    generation: std::sync::atomic::AtomicU64,
     recompute: tokio::sync::Mutex<()>,
 }
 
 impl TrackCache {
     pub fn clear(&self) {
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         *self.value.lock().unwrap() = None;
     }
 
@@ -497,8 +500,21 @@ async fn public_data(state: &AppState) -> anyhow::Result<Public> {
     if let Some(v) = state.track_cache.get_fresh() {
         return Ok(v);
     }
+    let generation = state
+        .track_cache
+        .generation
+        .load(std::sync::atomic::Ordering::Acquire);
     let v = compute_public(state).await?;
-    *state.track_cache.value.lock().unwrap() = Some((Instant::now(), v.clone()));
+    // N'écrit dans le cache que si personne n'a invalidé entre-temps.
+    let mut slot = state.track_cache.value.lock().unwrap();
+    if state
+        .track_cache
+        .generation
+        .load(std::sync::atomic::Ordering::Acquire)
+        == generation
+    {
+        *slot = Some((Instant::now(), v.clone()));
+    }
     Ok(v)
 }
 

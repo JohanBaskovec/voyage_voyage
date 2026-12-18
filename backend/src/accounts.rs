@@ -154,15 +154,18 @@ async fn web_login(
     let ip_str = ip.map(|i| i.to_string()).unwrap_or_default();
     let ip_key = format!("ip:{ip_str}");
     let pair_key = format!("ip_user:{ip_str}:{}", username.to_lowercase());
-    if state.login_limiter.is_blocked(&ip_key) || state.login_limiter.is_blocked(&pair_key) {
+    if !state.ip_login_limiter.try_acquire(&ip_key) {
+        return Err(AppError::TooManyRequests);
+    }
+    if !state.login_limiter.try_acquire(&pair_key) {
+        state.ip_login_limiter.unrecord_one(&ip_key);
         return Err(AppError::TooManyRequests);
     }
     let Some(user) = auth::check_credentials(&state.db, username, &req.password).await? else {
-        state.login_limiter.record_failure(&ip_key);
-        state.login_limiter.record_failure(&pair_key);
         tracing::warn!(?ip, username, "failed web login");
         return Err(AppError::Unauthorized);
     };
+    state.ip_login_limiter.unrecord_one(&ip_key);
     state.login_limiter.reset(&pair_key);
     tracing::info!(username = user.username, "web login");
     start_session(&state, &headers, user).await
@@ -296,10 +299,7 @@ async fn join(
     };
 
     // Hache le mot de passe avant la transaction pour ne pas bloquer SQLite.
-    let password = req.password.clone();
-    let hash = tokio::task::spawn_blocking(move || auth::hash_password(&password))
-        .await
-        .map_err(anyhow::Error::from)??;
+    let hash = auth::hash_password_async(req.password.clone()).await?;
 
     // Transaction atomique : revérifie l'invitation, met à jour ou crée le compte,
     // puis marque le lien utilisé. Si un double clic ou une révocation a lieu
@@ -436,17 +436,16 @@ async fn change_password(
     Json(req): Json<PasswordIn>,
 ) -> AppResult<Response> {
     let key = format!("pwd:{}", auth.user.id);
-    if state.login_limiter.is_blocked(&key) {
+    if !state.pwd_limiter.try_acquire(&key) {
         return Err(AppError::TooManyRequests);
     }
     if auth::check_credentials(&state.db, &auth.user.username, &req.current)
         .await?
         .is_none()
     {
-        state.login_limiter.record_failure(&key);
         return Err(bad("wrong_password"));
     }
-    state.login_limiter.reset(&key);
+    state.pwd_limiter.reset(&key);
     if auth::validate_password(&req.new).is_err() {
         return Err(bad("weak_password"));
     }
@@ -467,17 +466,16 @@ async fn delete_account(
 ) -> AppResult<Response> {
     auth.require_visitor()?;
     let key = format!("pwd:{}", auth.user.id);
-    if state.login_limiter.is_blocked(&key) {
+    if !state.pwd_limiter.try_acquire(&key) {
         return Err(AppError::TooManyRequests);
     }
     if auth::check_credentials(&state.db, &auth.user.username, &req.password)
         .await?
         .is_none()
     {
-        state.login_limiter.record_failure(&key);
         return Err(bad("wrong_password"));
     }
-    state.login_limiter.reset(&key);
+    state.pwd_limiter.reset(&key);
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query("UPDATE invitations SET used_by = NULL WHERE used_by = ?")
         .bind(auth.user.id)

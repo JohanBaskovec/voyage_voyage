@@ -102,13 +102,15 @@
     return true;
   }
 
-  // Page d'où l'on vient (après connexion) : un chemin local uniquement.
+  // Page d'où l'on vient (après connexion) : même origine uniquement.
   function nextUrl() {
     var next = new URLSearchParams(location.search).get('next');
     if (next) {
       try {
         var u = new URL(next, location.origin);
-        if (u.origin === location.origin) return u.pathname + u.search + u.hash;
+        if (u.origin === location.origin && u.pathname.indexOf('//') !== 0) {
+          return u.href;
+        }
       } catch (e) {}
     }
     return '/' + lang + '/';
@@ -178,8 +180,8 @@
         show('join-invite');
       }
     }, function (err) {
-      if (err.code === 'network') {
-        document.querySelector('#join-checking .lead').textContent = T.errors.network;
+      if (err.code === 'network' || err.status === 429) {
+        document.querySelector('#join-checking .lead').textContent = errorText(err, T.errors.network);
       } else {
         show('join-invalid');
       }

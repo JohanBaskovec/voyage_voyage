@@ -20,11 +20,19 @@
 
   // Le tracé et les posts sont chargés en parallèle du fond de carte : les
   // statistiques s'affichent même si les tuiles mettent du temps à venir.
+  var trackFailed = false;
+  var trackHasStats = false;
   var trackPromise = getJson('/api/public/track');
   var postsPromise = getJson('/api/public/posts').catch(function () {
     return { features: [] };
   });
-  trackPromise.then(showStats, function () { showMessage(T.error); });
+  trackPromise.then(function (data) {
+    trackHasStats = !!(data && data.stats && data.stats.first_date);
+    showStats(data);
+  }, function () {
+    trackFailed = true;
+    showMessage(T.error);
+  });
   var statsPromise = getJson('/api/public/stats');
   statsPromise.then(function (s) { initStats(s); }, function () {});
 
@@ -59,7 +67,7 @@
       var postFeatures = r[1];
       postFeatures.forEach(function (f) { bounds.extend(f.geometry.coordinates); });
       if (!r[0] && !postFeatures.length) {
-        if (!stats || !stats.first_date) showMessage(T.empty);
+        if (!trackFailed && !trackHasStats && (!stats || !stats.first_date)) showMessage(T.empty);
         return;
       }
       if (initialPost) {
@@ -177,6 +185,7 @@
     });
     map.on('moveend', syncMarkers);
     map.on('zoomend', syncMarkers);
+    map.on('resize', syncMarkers);
     syncMarkers();
     return features;
   }
@@ -840,6 +849,7 @@
           revealMap();
           setView(true, true);
           loadDeps().then(function () {
+            if (!depsShown) return;
             fitDeps([v.code]);
             showDepPopup(v.code);
           }, function () {});
@@ -1049,7 +1059,7 @@
     if (s.days > 1) {
       document.getElementById('legend-start').textContent = shortDate.format(parseDate(s.first_date));
       document.getElementById('legend-end').textContent = shortDate.format(parseDate(s.last_date));
-      document.getElementById('legend').hidden = false;
+      document.getElementById('legend').hidden = depsShown;
     }
   }
 

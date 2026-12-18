@@ -164,7 +164,7 @@ fn scrub_boxes(file: &mut std::fs::File, mut pos: u64, end: u64, depth: u8) -> s
     if depth > 8 {
         return Ok(());
     }
-    while pos + 8 <= end {
+    while end.saturating_sub(pos) >= 8 {
         file.seek(SeekFrom::Start(pos))?;
         let mut header = [0u8; 8];
         if file.read_exact(&mut header).is_err() {
@@ -175,7 +175,7 @@ fn scrub_boxes(file: &mut std::fs::File, mut pos: u64, end: u64, depth: u8) -> s
         let (box_size, header_len) = match size32 {
             0 => (end - pos, 8u64),
             1 => {
-                if pos + 16 > end {
+                if end.saturating_sub(pos) < 16 {
                     break;
                 }
                 let mut ext = [0u8; 8];
@@ -184,11 +184,13 @@ fn scrub_boxes(file: &mut std::fs::File, mut pos: u64, end: u64, depth: u8) -> s
             }
             n => (u64::from(n), 8u64),
         };
-        if box_size < header_len || pos + box_size > end {
+        let Some(body_end) = pos.checked_add(box_size) else {
+            break;
+        };
+        if box_size < header_len || body_end > end {
             break;
         }
         let body_start = pos + header_len;
-        let body_end = pos + box_size;
 
         match &kind {
             b"udta" | b"meta" => {
@@ -199,12 +201,12 @@ fn scrub_boxes(file: &mut std::fs::File, mut pos: u64, end: u64, depth: u8) -> s
             }
             b"mvhd" | b"tkhd" | b"mdhd" => {
                 // FullBox : 1 octet version + 3 octets flags, puis creation_time & modification_time.
-                if body_start + 12 <= body_end {
+                if body_end.saturating_sub(body_start) >= 12 {
                     file.seek(SeekFrom::Start(body_start))?;
                     let mut version = [0u8; 1];
                     file.read_exact(&mut version)?;
                     let ts_len: u64 = if version[0] == 1 { 16 } else { 8 };
-                    if body_start + 4 + ts_len <= body_end {
+                    if body_end.saturating_sub(body_start) >= 4 + ts_len {
                         zero_range(file, body_start + 4, body_start + 4 + ts_len)?;
                     }
                 }
@@ -382,6 +384,26 @@ mod tests {
         // Les horodatages mvhd ont été remis à zéro.
         let mvhd_pos = after.windows(4).position(|w| w == b"mvhd").unwrap();
         assert_eq!(&after[mvhd_pos + 8..mvhd_pos + 16], &[0u8; 8]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn strip_mp4_metadata_handles_overflowing_64bit_box() {
+        let dir = std::env::temp_dir().join(format!("voyage-mp4-ovf-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bad.mp4");
+
+        // Boîte ftyp valide suivie d'une boîte udta 64 bits dont la taille vaut u64::MAX.
+        let mut mp4 = mp4_box(b"ftyp", b"isom\x00\x00\x02\x00");
+        mp4.extend_from_slice(&1u32.to_be_bytes());
+        mp4.extend_from_slice(b"udta");
+        mp4.extend_from_slice(&u64::MAX.to_be_bytes());
+        mp4.extend_from_slice(b"payload-unchanged");
+        let orig = mp4.clone();
+        std::fs::write(&path, &mp4).unwrap();
+
+        strip_mp4_metadata(&path).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), orig);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
