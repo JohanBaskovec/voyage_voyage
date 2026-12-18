@@ -1,5 +1,7 @@
 package fr.johanbaskovec.voyage.tracking
 
+import android.content.Context
+import androidx.core.content.edit
 import com.google.android.gms.location.ActivityTransition
 import com.google.android.gms.location.DetectedActivity
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,6 +29,8 @@ enum class Motion(val wire: String) {
             DetectedActivity.ON_BICYCLE,
             DetectedActivity.IN_VEHICLE,
         )
+
+        fun fromWire(wire: String?): Motion? = entries.find { it.wire == wire }
 
         fun fromDetected(type: Int): Motion? = when (type) {
             DetectedActivity.STILL -> STILL
@@ -59,6 +63,9 @@ enum class Motion(val wire: String) {
  * le récepteur des transitions, le service d'enregistrement et l'écran.
  */
 object MotionState {
+    private const val PREFS = "motion_state"
+    private const val KEY_MOTION = "motion"
+
     private val _motion = MutableStateFlow<Motion?>(null)
     val motion: StateFlow<Motion?> = _motion.asStateFlow()
 
@@ -67,8 +74,18 @@ object MotionState {
     /** Vrai quand le service a mis le GPS au ralenti (téléphone immobile). */
     val gpsPaused: StateFlow<Boolean> = _gpsPaused.asStateFlow()
 
-    fun setMotion(motion: Motion?) {
+    fun setMotion(motion: Motion?, context: Context? = null) {
         _motion.value = motion
+        context?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit {
+            if (motion == null) remove(KEY_MOTION) else putString(KEY_MOTION, motion.wire)
+        }
+    }
+
+    /** Restaure la dernière activité connue après un redémarrage du processus (START_STICKY). */
+    fun restore(context: Context) {
+        if (_motion.value != null) return
+        val saved = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_MOTION, null)
+        Motion.fromWire(saved)?.let { _motion.value = it }
     }
 
     fun setGpsPaused(paused: Boolean) {
@@ -94,9 +111,15 @@ object MotionPolicy {
 
     const val ESCAPE_DISTANCE_M = 1_000f
 
+    /** En pause (antennes/Wi-Fi), une position moins précise suffit à détecter un train. */
+    const val PAUSED_ESCAPE_MAX_ACCURACY_M = 2_500f
+
     fun shouldPause(motion: Motion?, escaped: Boolean): Boolean = motion == Motion.STILL && !escaped
 
-    fun escapes(paused: Boolean, distanceM: Float): Boolean = paused && distanceM > ESCAPE_DISTANCE_M
+    fun escapes(paused: Boolean, distanceM: Float, accuracyM: Float? = null): Boolean =
+        paused &&
+            distanceM > ESCAPE_DISTANCE_M &&
+            (accuracyM == null || accuracyM <= PAUSED_ESCAPE_MAX_ACCURACY_M)
 
     fun minDistance(mode: TrackingMode, paused: Boolean): Float =
         if (paused) maxOf(mode.minDistanceM, PAUSED_MIN_DISTANCE_M) else mode.minDistanceM

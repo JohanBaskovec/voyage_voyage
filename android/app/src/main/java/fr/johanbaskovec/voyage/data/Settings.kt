@@ -89,6 +89,12 @@ class SettingsRepository(private val context: Context) {
             it.remove(Keys.displayName)
             it[Keys.trackingEnabled] = false
             it[Keys.needsLogin] = false
+            it.remove(Keys.lastSyncAt)
+            it.remove(Keys.lastSyncError)
+            it.remove(Keys.lastSeenCommentId)
+            it.remove(Keys.notifiedMessagesAt)
+            it.remove(Keys.notifiedCommentId)
+            it.remove(Keys.notifyInitialized)
         }
     }
 

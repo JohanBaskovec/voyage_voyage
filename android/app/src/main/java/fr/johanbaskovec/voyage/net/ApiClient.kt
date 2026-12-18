@@ -2,20 +2,29 @@ package fr.johanbaskovec.voyage.net
 
 import fr.johanbaskovec.voyage.data.PointEntity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import java.io.File
-import java.io.RandomAccessFile
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 @Serializable
 data class UserDto(
@@ -331,6 +340,7 @@ class ApiClient {
         .readTimeout(60, TimeUnit.SECONDS)
         // Photos envoyées avec une connexion lente.
         .writeTimeout(180, TimeUnit.SECONDS)
+        .callTimeout(5, TimeUnit.MINUTES)
         .build()
 
     private val json = Json {
@@ -396,7 +406,9 @@ class ApiClient {
         var status = json.decodeFromString<VideoStatusDto>(call(server, path, token, null))
         status.video?.let { return it }
         val length = video.length()
+        if (status.received > length) throw IOException("décalage vidéo incohérent (${status.received} > $length)")
         var offset = status.received
+        var conflicts = 0
         withContext(Dispatchers.IO) {
             RandomAccessFile(video, "r").use { file ->
                 val buffer = ByteArray(VIDEO_CHUNK)
@@ -405,19 +417,24 @@ class ApiClient {
                     val n = file.read(buffer, 0, minOf(VIDEO_CHUNK.toLong(), length - offset).toInt())
                     if (n <= 0) throw IOException("lecture de la vidéo impossible")
                     status = try {
-                        json.decodeFromString(
+                        json.decodeFromString<VideoStatusDto>(
                             call(server, "$path?offset=$offset", token, buffer.toRequestBody(binaryType, 0, n), "PUT"),
-                        )
+                        ).also { conflicts = 0 }
                     } catch (e: ApiException) {
                         if (e.status != 409) throw e
+                        if (++conflicts > 5) throw IOException("trop de conflits lors de l'envoi vidéo", e)
                         // Décalage (morceau déjà reçu) : on demande où reprendre.
                         json.decodeFromString(call(server, path, token, null))
                     }
                     if (status.complete) break
+                    if (status.received > length) {
+                        throw IOException("décalage vidéo incohérent (${status.received} > $length)")
+                    }
                     offset = status.received
                 }
             }
         }
+        status.video?.let { return it }
         val query = durationMs?.let { "?duration_ms=$it" } ?: ""
         return json.decodeFromString(
             call(server, "$path/finish$query", token, poster.asRequestBody(jpegType), "POST"),
@@ -499,21 +516,39 @@ class ApiClient {
         token: String?,
         body: RequestBody?,
         method: String,
-    ): String =
-        withContext(Dispatchers.IO) {
-            // Chemin absolu (« /api/public/… ») ou relatif à l'API des auteurs.
-            val url = server.trimEnd('/') + (if (path.startsWith("/")) path else "/api/v1/$path")
-            val builder = Request.Builder().url(url).method(method, body)
-            if (token != null) builder.header("Authorization", "Bearer $token")
-            http.newCall(builder.build()).execute().use { res ->
-                val text = res.body.string()
-                if (!res.isSuccessful) {
-                    val message = runCatching {
-                        json.decodeFromString<Map<String, String>>(text)["error"]
-                    }.getOrNull() ?: "HTTP ${res.code}"
-                    throw ApiException(res.code, message)
-                }
-                text
-            }
+    ): String {
+        // Chemin absolu (« /api/public/… ») ou relatif à l'API des auteurs.
+        val url = server.trimEnd('/') + (if (path.startsWith("/")) path else "/api/v1/$path")
+        val builder = Request.Builder().url(url).method(method, body)
+        if (token != null) builder.header("Authorization", "Bearer $token")
+        val okCall = http.newCall(builder.build())
+        return suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation { okCall.cancel() }
+            okCall.enqueue(
+                object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (cont.isActive) cont.resumeWithException(e)
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        try {
+                            val result = response.use { res ->
+                                val text = res.body.string()
+                                if (!res.isSuccessful) {
+                                    val message = runCatching {
+                                        json.parseToJsonElement(text).jsonObject["error"]?.jsonPrimitive?.contentOrNull
+                                    }.getOrNull() ?: "HTTP ${res.code}"
+                                    throw ApiException(res.code, message)
+                                }
+                                text
+                            }
+                            if (cont.isActive) cont.resume(result)
+                        } catch (e: Throwable) {
+                            if (cont.isActive) cont.resumeWithException(e)
+                        }
+                    }
+                },
+            )
         }
+    }
 }

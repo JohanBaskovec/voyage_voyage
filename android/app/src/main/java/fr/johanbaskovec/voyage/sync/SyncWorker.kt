@@ -15,6 +15,8 @@ import fr.johanbaskovec.voyage.AppContainer
 import fr.johanbaskovec.voyage.container
 import fr.johanbaskovec.voyage.net.ApiException
 import fr.johanbaskovec.voyage.notify.Notifier
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerializationException
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -26,11 +28,18 @@ import java.util.concurrent.TimeUnit
  */
 class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
 
-    override suspend fun doWork(): Result {
+    override suspend fun doWork(): Result = syncMutex.withLock {
         val c = applicationContext.container
         val settings = c.settings.current()
-        val token = c.tokens.get()
-        if (token == null || settings.username == null || settings.needsLogin) return Result.success()
+        val token = c.tokens.getAsync()
+        if (token == null) {
+            if (settings.username != null && !settings.needsLogin && c.tokens.wasInvalidated) {
+                c.settings.setNeedsLogin()
+                c.settings.setSyncResult(System.currentTimeMillis(), "Session expirée, reconnectez-vous.")
+            }
+            return@withLock Result.success()
+        }
+        if (settings.username == null || settings.needsLogin) return@withLock Result.success()
 
         val dao = c.database.points()
         var total = 0
@@ -52,20 +61,24 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 // téléphone et partiront après reconnexion.
                 c.settings.setNeedsLogin()
                 c.settings.setSyncResult(System.currentTimeMillis(), "Session expirée, reconnectez-vous.")
-                return Result.success()
+                return@withLock Result.success()
             }
             c.settings.setSyncResult(System.currentTimeMillis(), "Erreur du serveur (${e.status}) : ${e.message}")
-            return if (e.status >= 500) Result.retry() else Result.failure()
+            return@withLock if (e.status >= 500) Result.retry() else Result.failure()
+        } catch (e: SerializationException) {
+            Log.w(TAG, "sync failed: invalid response", e)
+            c.settings.setSyncResult(System.currentTimeMillis(), "Réponse du serveur illisible (portail Wi-Fi ?).")
+            return@withLock Result.retry()
         } catch (e: IOException) {
             Log.w(TAG, "sync failed: network", e)
             c.settings.setSyncResult(System.currentTimeMillis(), "Pas de connexion au serveur.")
-            return Result.retry()
+            return@withLock Result.retry()
         }
 
         c.settings.setSyncResult(System.currentTimeMillis(), null)
         dao.purgeSynced(System.currentTimeMillis() - KEEP_SYNCED_MS)
         if (total > 0) Log.i(TAG, "uploaded $total points")
-        return Result.success()
+        Result.success()
     }
 
     /** Messages et commentaires des proches : une erreur ici ne fait pas échouer la synchronisation. */
@@ -84,6 +97,8 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         const val BATCH_SIZE = 500
         /** Les points déjà envoyés sont gardés 30 jours sur le téléphone. */
         const val KEEP_SYNCED_MS = 30L * 24 * 3600 * 1000
+        /** Empêche sync-periodic, sync-now et sync-user de tourner en parallèle. */
+        val syncMutex = Mutex()
     }
 }
 

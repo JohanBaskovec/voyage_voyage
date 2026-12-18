@@ -24,8 +24,6 @@ android {
         targetSdk = 36
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
         versionName = "0.2.$versionCode"
-        // Bibliothèques natives de la carte : seulement pour les téléphones ARM.
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
     signingConfigs {
@@ -48,6 +46,8 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            // Bibliothèques natives de la carte : seulement pour les téléphones ARM en release.
+            ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             manifestPlaceholders["usesCleartextTraffic"] = "false"
             if (keystoreFile != null) signingConfig = signingConfigs.getByName("release")

@@ -35,6 +35,7 @@ object Notifier {
 
     private const val TAG = "Notifier"
     private const val COMMENTS_ID = 2
+    private const val MESSAGES_SUMMARY_ID = 3
     private const val MESSAGE_ID_BASE = 10_000
     private const val GROUP_MESSAGES = "messages"
 
@@ -75,6 +76,7 @@ object Notifier {
         if (inbox.unreadMessages == 0) cancelAllMessages(context)
         plan.readThreads.forEach { cancelThread(context, it) }
         plan.messages.forEach { notifyMessage(context, it) }
+        if (plan.messages.size > 1) notifyMessagesSummary(context)
         if (plan.comments.isNotEmpty()) notifyComments(context, plan.comments)
         store.setNotified(plan.state.messagesAt, plan.state.commentId)
         if (plan.messages.isNotEmpty() || plan.comments.isNotEmpty()) {
@@ -142,6 +144,19 @@ object Notifier {
             .setContentIntent(open(context, id, "thread", t.visitorId))
             .build()
         notifySafely(context, id, notification)
+    }
+
+    private fun notifyMessagesSummary(context: Context) {
+        if (!canNotify(context)) return
+        val notification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Messages de vos proches")
+            .setGroup(GROUP_MESSAGES)
+            .setGroupSummary(true)
+            .setAutoCancel(true)
+            .setContentIntent(open(context, MESSAGES_SUMMARY_ID, "threads"))
+            .build()
+        notifySafely(context, MESSAGES_SUMMARY_ID, notification)
     }
 
     private fun notifyComments(context: Context, comments: List<CommentDto>) {

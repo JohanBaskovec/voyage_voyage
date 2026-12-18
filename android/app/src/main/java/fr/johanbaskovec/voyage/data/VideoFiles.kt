@@ -74,36 +74,140 @@ object VideoFiles {
         clientId: String,
         onProgress: (Int) -> Unit,
     ): ImportedVideo {
-        val source = withContext(Dispatchers.IO) { metadata(context, uri) }
+        val source = withContext(Dispatchers.IO) { metadata(context, uri, withFrame = false) }
         if (source.durationMs > MAX_DURATION_MS) throw VideoTooLongException(source.durationMs)
 
         val output = File(dir(context), "$clientId.mp4")
         val tmp = File(output.path + ".tmp.mp4")
-        transcode(context, uri, tmp, needsResize = min(source.width, source.height) > SHORT_SIDE, onProgress)
-        if (!tmp.renameTo(output)) throw IOException("Impossible d'enregistrer la vidéo")
+        val minSide = min(source.width, source.height)
+        val needsResize = minSide == 0 || minSide > SHORT_SIDE
+        transcode(context, uri, tmp, needsResize = needsResize, onProgress)
+        if (!tmp.renameTo(output)) {
+            tmp.delete()
+            throw IOException("Impossible d'enregistrer la vidéo")
+        }
 
         return withContext(Dispatchers.IO) {
-            val result = metadata(context, Uri.fromFile(output))
-            val frame = result.frame ?: source.frame ?: throw IOException("Pas d'image d'aperçu")
-            val poster = File(PhotoFiles.dir(context), "$clientId.jpg")
-            poster.outputStream().use { frame.compress(Bitmap.CompressFormat.JPEG, 85, it) }
-            ImportedVideo(
-                video = output,
-                poster = poster,
-                width = frame.width,
-                height = frame.height,
-                durationMs = result.durationMs.takeIf { it > 0 } ?: source.durationMs,
-                takenAt = source.takenAt,
-            ).also {
-                frame.recycle()
-                source.frame?.takeIf { f -> f !== frame }?.recycle()
+            try {
+                // Efface les métadonnées (GPS ©xyz, dates) sur le téléphone avant tout envoi.
+                try {
+                    stripMp4Metadata(output)
+                } catch (_: Exception) {
+                    // Le serveur nettoie également les métadonnées à la réception.
+                }
+                val result = metadata(context, Uri.fromFile(output), withFrame = true)
+                val fallback = if (result.frame == null) metadata(context, uri, withFrame = true) else null
+                val frame = result.frame ?: fallback?.frame ?: throw IOException("Pas d'image d'aperçu")
+                val poster = File(PhotoFiles.dir(context), "$clientId.jpg")
+                val posterTmp = File(poster.path + ".tmp")
+                try {
+                    val width = frame.width
+                    val height = frame.height
+                    val ok = posterTmp.outputStream().use { frame.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+                    if (!ok) throw IOException("Impossible de compresser l'aperçu vidéo")
+                    if (!posterTmp.renameTo(poster)) throw IOException("Impossible d'enregistrer l'aperçu vidéo")
+                    ImportedVideo(
+                        video = output,
+                        poster = poster,
+                        width = width,
+                        height = height,
+                        durationMs = result.durationMs.takeIf { it > 0 } ?: source.durationMs,
+                        takenAt = source.takenAt,
+                    )
+                } catch (e: Exception) {
+                    posterTmp.delete()
+                    poster.delete()
+                    throw e
+                } finally {
+                    frame.recycle()
+                }
+            } catch (e: Exception) {
+                output.delete()
+                throw e
             }
+        }
+    }
+
+    /**
+     * Efface sur place les métadonnées MP4 (position GPS `©xyz`, modèle du
+     * téléphone, dates de création) sans déplacer les trames : les boîtes
+     * `udta` et `meta` deviennent des boîtes `free` remplies de zéros et les
+     * horodatages `mvhd`/`tkhd`/`mdhd` sont remis à zéro.
+     */
+    internal fun stripMp4Metadata(file: File) {
+        java.io.RandomAccessFile(file, "rw").use { raf ->
+            scrubBoxes(raf, 0L, raf.length(), 0)
+        }
+    }
+
+    private fun scrubBoxes(raf: java.io.RandomAccessFile, start: Long, end: Long, depth: Int) {
+        if (depth > 8) return
+        var pos = start
+        val header = ByteArray(8)
+        while (pos + 8 <= end) {
+            raf.seek(pos)
+            if (raf.read(header) != 8) break
+            val size32 = ((header[0].toLong() and 0xFF) shl 24) or
+                ((header[1].toLong() and 0xFF) shl 16) or
+                ((header[2].toLong() and 0xFF) shl 8) or
+                (header[3].toLong() and 0xFF)
+            val kind = String(header, 4, 4, Charsets.ISO_8859_1)
+            val boxSize: Long
+            val headerLen: Long
+            when (size32) {
+                0L -> {
+                    boxSize = end - pos
+                    headerLen = 8L
+                }
+                1L -> {
+                    if (pos + 16 > end) break
+                    boxSize = raf.readLong()
+                    headerLen = 16L
+                }
+                else -> {
+                    boxSize = size32
+                    headerLen = 8L
+                }
+            }
+            if (boxSize < headerLen || pos + boxSize > end) break
+            val bodyStart = pos + headerLen
+            val bodyEnd = pos + boxSize
+            when (kind) {
+                "udta", "meta" -> {
+                    raf.seek(pos + 4)
+                    raf.write("free".toByteArray(Charsets.ISO_8859_1))
+                    zeroRange(raf, bodyStart, bodyEnd)
+                }
+                "mvhd", "tkhd", "mdhd" -> {
+                    if (bodyStart + 12 <= bodyEnd) {
+                        raf.seek(bodyStart)
+                        val version = raf.read()
+                        val tsLen = if (version == 1) 16L else 8L
+                        if (bodyStart + 4 + tsLen <= bodyEnd) {
+                            zeroRange(raf, bodyStart + 4, bodyStart + 4 + tsLen)
+                        }
+                    }
+                }
+                "moov", "trak", "mdia" -> scrubBoxes(raf, bodyStart, bodyEnd, depth + 1)
+            }
+            pos = bodyEnd
+        }
+    }
+
+    private fun zeroRange(raf: java.io.RandomAccessFile, start: Long, end: Long) {
+        raf.seek(start)
+        val zeros = ByteArray(8192)
+        var left = end - start
+        while (left > 0) {
+            val n = min(left, zeros.size.toLong()).toInt()
+            raf.write(zeros, 0, n)
+            left -= n
         }
     }
 
     private class Meta(val durationMs: Long, val width: Int, val height: Int, val takenAt: Long?, val frame: Bitmap?)
 
-    private fun metadata(context: Context, uri: Uri): Meta {
+    private fun metadata(context: Context, uri: Uri, withFrame: Boolean): Meta {
         val r = MediaMetadataRetriever()
         try {
             r.setDataSource(context, uri)
@@ -111,10 +215,14 @@ object VideoFiles {
             val width = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
             val height = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
             // L'image renvoyée est déjà remise à l'endroit.
-            val frame = r.getFrameAtTime(
-                min(1_000_000L, duration * 500),
-                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-            )?.let(::shrink)
+            val frame = if (withFrame) {
+                r.getFrameAtTime(
+                    min(1_000_000L, duration * 500),
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                )?.let(::shrink)
+            } else {
+                null
+            }
             val date = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE)?.let(::parseDate)
             return Meta(duration, width, height, date, frame)
         } catch (e: RuntimeException) {

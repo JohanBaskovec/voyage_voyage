@@ -35,9 +35,14 @@ object ActivityTracking {
 
     @SuppressLint("MissingPermission")
     fun stop(context: Context) {
-        MotionState.setMotion(null)
-        if (!PermissionState.of(context).activityRecognition) return
-        ActivityRecognition.getClient(context).removeActivityTransitionUpdates(pendingIntent(context))
+        MotionState.setMotion(null, context)
+        val pi = pendingIntent(context)
+        try {
+            ActivityRecognition.getClient(context).removeActivityTransitionUpdates(pi)
+        } catch (e: SecurityException) {
+            Log.w(TAG, "cannot remove activity transitions", e)
+        }
+        pi.cancel()
     }
 
     private fun pendingIntent(context: Context): PendingIntent {
@@ -57,9 +62,10 @@ class ActivityReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (!ActivityTransitionResult.hasResult(intent)) return
         val result = ActivityTransitionResult.extractResult(intent) ?: return
+        MotionState.restore(context)
         val events = result.transitionEvents.map { it.activityType to it.transitionType }
         val motion = Motion.afterTransitions(MotionState.motion.value, events)
         Log.i("ActivityReceiver", "activity: $motion")
-        MotionState.setMotion(motion)
+        MotionState.setMotion(motion, context)
     }
 }

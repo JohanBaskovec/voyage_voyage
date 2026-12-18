@@ -19,7 +19,7 @@ class AppContainer(context: Context) {
     val api = ApiClient()
 }
 
-class VoyageApp : Application() {
+open class VoyageApp : Application() {
     lateinit var container: AppContainer
         private set
 
@@ -28,6 +28,10 @@ class VoyageApp : Application() {
         container = AppContainer(this)
         createNotificationChannels()
         Notifier.createChannels(this)
+        scheduleSync()
+    }
+
+    protected open fun scheduleSync() {
         SyncScheduler.schedulePeriodic(this)
     }
 

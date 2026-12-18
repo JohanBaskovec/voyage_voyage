@@ -96,6 +96,9 @@ interface PostDao {
     @Query("SELECT * FROM posts WHERE deleted = 0 ORDER BY happenedAt DESC")
     fun allFlow(): Flow<List<PostWithPhotos>>
 
+    @Query("SELECT * FROM posts WHERE clientId = :clientId")
+    suspend fun getPost(clientId: String): PostEntity?
+
     @Transaction
     @Query("SELECT * FROM posts WHERE clientId = :clientId")
     suspend fun get(clientId: String): PostWithPhotos?
@@ -136,10 +139,19 @@ interface PostDao {
 
     @Query(
         "UPDATE posts SET serverId = :serverId, publicAt = :publicAt, authorName = :authorName, " +
-            "dirty = CASE WHEN updatedAt = :sentUpdatedAt THEN 0 ELSE dirty END, syncError = NULL " +
+            "dirty = CASE WHEN updatedAt = :sentUpdatedAt THEN 0 ELSE dirty END, " +
+            "updatedAt = CASE WHEN updatedAt = :sentUpdatedAt THEN :serverUpdatedAt ELSE updatedAt END, " +
+            "syncError = NULL " +
             "WHERE clientId = :clientId",
     )
-    suspend fun setUploaded(clientId: String, serverId: Long, publicAt: Long, authorName: String, sentUpdatedAt: Long)
+    suspend fun setUploaded(
+        clientId: String,
+        serverId: Long,
+        publicAt: Long,
+        authorName: String,
+        sentUpdatedAt: Long,
+        serverUpdatedAt: Long,
+    )
 
     /** Photos envoyées depuis longtemps dont la copie locale peut être effacée. */
     @Query(

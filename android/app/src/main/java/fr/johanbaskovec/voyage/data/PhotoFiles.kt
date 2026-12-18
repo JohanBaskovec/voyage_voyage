@@ -35,11 +35,13 @@ object PhotoFiles {
     suspend fun import(context: Context, uri: Uri, clientId: String): ImportedPhoto =
         withContext(Dispatchers.IO) {
             val resolver = context.contentResolver
-            val (orientation, takenAt) = resolver.openInputStream(uri)?.use { input ->
-                val exif = ExifInterface(input)
-                exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL) to
-                    takenAt(exif)
-            } ?: (ExifInterface.ORIENTATION_NORMAL to null)
+            val (orientation, takenAt) = runCatching {
+                resolver.openInputStream(uri)?.use { input ->
+                    val exif = ExifInterface(input)
+                    exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL) to
+                        takenAt(exif)
+                }
+            }.getOrNull() ?: (ExifInterface.ORIENTATION_NORMAL to null)
 
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
@@ -67,15 +69,30 @@ object PhotoFiles {
             val bitmap = if (matrix.isIdentity) {
                 decoded
             } else {
-                Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
-                    .also { if (it !== decoded) decoded.recycle() }
+                try {
+                    Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+                        .also { if (it !== decoded) decoded.recycle() }
+                } catch (e: RuntimeException) {
+                    decoded.recycle()
+                    throw IOException("Image illisible", e)
+                }
             }
 
             val file = File(dir(context), "$clientId.jpg")
             val tmp = File(file.path + ".tmp")
-            tmp.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, QUALITY, it) }
-            if (!tmp.renameTo(file)) throw IOException("Impossible d'enregistrer la photo")
-            ImportedPhoto(file, bitmap.width, bitmap.height, takenAt).also { bitmap.recycle() }
+            try {
+                val width = bitmap.width
+                val height = bitmap.height
+                val ok = tmp.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, QUALITY, it) }
+                if (!ok) throw IOException("Impossible de compresser la photo")
+                if (!tmp.renameTo(file)) throw IOException("Impossible d'enregistrer la photo")
+                ImportedPhoto(file, width, height, takenAt)
+            } catch (e: Exception) {
+                tmp.delete()
+                throw e
+            } finally {
+                bitmap.recycle()
+            }
         }
 
     /** Date de prise de vue (« 2026:12:16 14:05:00 », fuseau du téléphone si absent). */

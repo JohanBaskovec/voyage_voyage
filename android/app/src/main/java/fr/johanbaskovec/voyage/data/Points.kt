@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.PrimaryKey
 import androidx.room.Query
@@ -18,7 +19,10 @@ import kotlinx.coroutines.flow.Flow
  * qu'elle soit envoyée au serveur (synced = true), puis est effacée après
  * quelques semaines.
  */
-@Entity(tableName = "points")
+@Entity(
+    tableName = "points",
+    indices = [Index("recordedAt"), Index("synced", "recordedAt")],
+)
 data class PointEntity(
     /** UUID généré sur le téléphone : le serveur ignore les doublons. */
     @PrimaryKey val clientId: String,
@@ -64,7 +68,7 @@ interface PointDao {
 
 @Database(
     entities = [PointEntity::class, PostEntity::class, PostPhotoEntity::class],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -77,7 +81,15 @@ abstract class AppDatabase : RoomDatabase() {
                 .addMigrations(*MIGRATIONS)
                 .build()
 
-        val MIGRATIONS get() = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+        val MIGRATIONS get() = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+
+        /** Version 5 : index sur la table points pour éviter les parcours complets. */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_points_recordedAt` ON `points` (`recordedAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_points_synced_recordedAt` ON `points` (`synced`, `recordedAt`)")
+            }
+        }
 
         /** Version 4 : activité détectée avec chaque position. */
         val MIGRATION_3_4 = object : Migration(3, 4) {
