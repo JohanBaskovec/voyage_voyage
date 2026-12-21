@@ -516,7 +516,7 @@ h1 {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.comment-form { margin-top: 12px; }
+.comment-form { margin-top: 12px; scroll-margin-bottom: 16px; }
 .comment-form textarea, .form input:not([type=checkbox]), .form textarea {
   display: block;
   width: 100%;
@@ -818,6 +818,7 @@ body.page {
   .card-actions { margin-top: 10px; }
 
   .post-panel {
+    position: fixed;
     top: auto;
     left: 0;
     right: 0;
@@ -830,6 +831,14 @@ body.page {
     border-bottom: 0;
     padding-bottom: env(safe-area-inset-bottom);
     animation-name: sheet-in;
+  }
+  /* Clavier virtuel ouvert (ou saisie d'un commentaire) : le panneau reste au-dessus. */
+  .post-panel.typing,
+  .keyboard-open .post-panel {
+    bottom: var(--kb, 0px);
+    height: min(calc(var(--vv-h, 100dvh) - 8px), 100%);
+    max-height: calc(var(--vv-h, 100dvh) - 8px);
+    padding-bottom: 0;
   }
   @keyframes sheet-in {
     from { transform: translateY(40px); opacity: 0; }

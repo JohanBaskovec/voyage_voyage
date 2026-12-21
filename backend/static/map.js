@@ -600,6 +600,64 @@
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) commentForm.requestSubmit();
   });
 
+  // Sur téléphone (notamment Firefox Android / iOS Safari), le clavier virtuel
+  // peut recouvrir la zone de commentaire sans rétrécir le viewport CSS.
+  var postScroll = document.getElementById('post-scroll');
+  var vv = window.visualViewport;
+  var typingTimer = null;
+  var scrollTimer = null;
+
+  function updateViewport() {
+    if (panel.hidden) panel.classList.remove('typing');
+    if (!vv) return;
+    var overlap = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+    var root = document.documentElement.style;
+    if (overlap > 100) {
+      root.setProperty('--kb', overlap + 'px');
+      root.setProperty('--vv-h', Math.round(vv.height) + 'px');
+      document.body.classList.add('keyboard-open');
+    } else {
+      root.removeProperty('--kb');
+      root.removeProperty('--vv-h');
+      document.body.classList.remove('keyboard-open');
+    }
+  }
+
+  function scrollCommentIntoView() {
+    if (document.activeElement !== commentBody) return;
+    postScroll.scrollTop = postScroll.scrollHeight;
+  }
+
+  commentBody.addEventListener('focus', function () {
+    clearTimeout(typingTimer);
+    panel.classList.add('typing');
+    updateViewport();
+    requestAnimationFrame(scrollCommentIntoView);
+    clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(scrollCommentIntoView, 300);
+  });
+
+  commentBody.addEventListener('blur', function () {
+    clearTimeout(typingTimer);
+    // Délai court pour ne pas déplacer le bouton Publier pendant un tap.
+    typingTimer = setTimeout(function () {
+      if (document.activeElement !== commentBody && !commentForm.contains(document.activeElement)) {
+        panel.classList.remove('typing');
+        updateViewport();
+      }
+    }, 150);
+  });
+
+  if (vv) {
+    vv.addEventListener('resize', function () {
+      updateViewport();
+      if (document.activeElement === commentBody) {
+        requestAnimationFrame(scrollCommentIntoView);
+      }
+    });
+    vv.addEventListener('scroll', updateViewport);
+  }
+
   function deleteComment(postId, id) {
     if (!window.confirm(T.delete_confirm)) return;
     sendJson('DELETE', '/api/v1/comments/' + id).then(function () {
