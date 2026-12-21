@@ -235,7 +235,8 @@ fn to_out(r: ContactRow, base_url: &str, now: i64) -> ContactOut {
         None
     };
     let has_photo = r.photo_file.is_some();
-    let photo_url = has_photo.then(|| format!("/api/v1/contacts/{}/photo?v={}", r.id, r.updated_at));
+    let photo_url =
+        has_photo.then(|| format!("/api/v1/contacts/{}/photo?v={}", r.id, r.updated_at));
     let account_deleted = r.invite_used_at.is_some() && r.user_id.is_none();
     ContactOut {
         id: r.id,
@@ -322,9 +323,14 @@ async fn create_contact(
     let data = validate_contact(&req)?;
     let now = now_ms();
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
-    let (inv_id, token, _url, _expires) =
-        accounts::create_invite_tx(&mut tx, &state.config.base_url, auth.user.id, &data.name, now)
-            .await?;
+    let (inv_id, token, _url, _expires) = accounts::create_invite_tx(
+        &mut tx,
+        &state.config.base_url,
+        auth.user.id,
+        &data.name,
+        now,
+    )
+    .await?;
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO contacts (name, phone, email, address, invitation_id, invite_token, created_by, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",

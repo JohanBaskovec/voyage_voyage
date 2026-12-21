@@ -91,11 +91,7 @@ async fn call(
 }
 
 fn session(headers: &axum::http::HeaderMap) -> String {
-    let c = headers
-        .get(header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap();
+    let c = headers.get(header::SET_COOKIE).unwrap().to_str().unwrap();
     let value = c
         .split(';')
         .next()
@@ -287,12 +283,11 @@ async fn contacts_full_workflow_and_privacy() {
     );
     assert!(!auth_photo.bytes.is_empty());
 
-    let stored_file: String =
-        sqlx::query_scalar("SELECT photo_file FROM contacts WHERE id = ?")
-            .bind(cid)
-            .fetch_one(&state.db)
-            .await
-            .unwrap();
+    let stored_file: String = sqlx::query_scalar("SELECT photo_file FROM contacts WHERE id = ?")
+        .bind(cid)
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
     assert_eq!(
         call(
             &app,
@@ -389,9 +384,16 @@ async fn contacts_full_workflow_and_privacy() {
 
     // Un invité ne peut absolument pas accéder aux fiches contacts ni à leurs photos.
     assert_eq!(
-        call(&app, "GET", "/api/v1/contacts", Some(&visitor_cookie), false, None)
-            .await
-            .status,
+        call(
+            &app,
+            "GET",
+            "/api/v1/contacts",
+            Some(&visitor_cookie),
+            false,
+            None
+        )
+        .await
+        .status,
         StatusCode::FORBIDDEN
     );
     assert_eq!(
@@ -485,12 +487,11 @@ async fn contacts_full_workflow_and_privacy() {
     );
 
     // 12. Révocation depuis /api/v1/invitations/{id} efface le jeton du contact ; régénération crée un nouveau lien.
-    let min_inv_id: i64 =
-        sqlx::query_scalar("SELECT invitation_id FROM contacts WHERE id = ?")
-            .bind(minimal_id)
-            .fetch_one(&state.db)
-            .await
-            .unwrap();
+    let min_inv_id: i64 = sqlx::query_scalar("SELECT invitation_id FROM contacts WHERE id = ?")
+        .bind(minimal_id)
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
     assert_eq!(
         call(
             &app,
