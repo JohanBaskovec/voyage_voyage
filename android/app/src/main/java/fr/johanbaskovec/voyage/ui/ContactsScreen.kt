@@ -460,8 +460,11 @@ private fun ContactIdentityCard(
                 }
             }
 
-            if (contact.phone.isNotBlank() || contact.email.isNotBlank() || contact.address.isNotBlank()) {
+            if (contact.phone.isNotBlank() || contact.email.isNotBlank() || contact.address.isNotBlank() || contact.description.isNotBlank()) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                if (contact.description.isNotBlank()) {
+                    InfoField(label = "Description", value = contact.description, onClick = null)
+                }
                 if (contact.phone.isNotBlank()) {
                     InfoField(
                         label = "Téléphone",
@@ -770,6 +773,7 @@ private fun ContactFormDialog(
     var phone by rememberSaveable { mutableStateOf(initial?.phone ?: "") }
     var email by rememberSaveable { mutableStateOf(initial?.email ?: "") }
     var address by rememberSaveable { mutableStateOf(initial?.address ?: "") }
+    var description by rememberSaveable { mutableStateOf(initial?.description ?: "") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -785,6 +789,15 @@ private fun ContactFormDialog(
                     label = { Text("Nom *") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it.take(2000) },
+                    label = { Text("Description") },
+                    minLines = 2,
+                    maxLines = 5,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -828,6 +841,7 @@ private fun ContactFormDialog(
                             phone = phone.trim(),
                             email = email.trim(),
                             address = address.trim(),
+                            description = description.trim(),
                         ),
                     )
                 },

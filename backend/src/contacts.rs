@@ -27,6 +27,7 @@ const MAX_NAME_CHARS: usize = 80;
 const MAX_PHONE_CHARS: usize = 40;
 const MAX_EMAIL_CHARS: usize = 120;
 const MAX_ADDRESS_CHARS: usize = 300;
+const MAX_DESCRIPTION_CHARS: usize = 2000;
 const MAX_CONTACT_COMMENTS: i64 = 200;
 
 pub fn api_router() -> Router<AppState> {
@@ -62,17 +63,17 @@ fn clean_single_line(value: &str, max_chars: usize, err_code: &str) -> AppResult
     Ok(cleaned.to_owned())
 }
 
-fn clean_address(value: &str) -> AppResult<String> {
+fn clean_multiline(value: &str, max_chars: usize, err_code: &str) -> AppResult<String> {
     let normalized = value.replace("\r\n", "\n");
     let cleaned = normalized.trim();
-    if cleaned.chars().count() > MAX_ADDRESS_CHARS {
-        return Err(bad("invalid_address"));
+    if cleaned.chars().count() > max_chars {
+        return Err(bad(err_code));
     }
     if cleaned
         .chars()
         .any(|c| c.is_control() && c != '\n' && c != '\t')
     {
-        return Err(bad("invalid_address"));
+        return Err(bad(err_code));
     }
     Ok(cleaned.to_owned())
 }
@@ -82,6 +83,7 @@ struct CleanedContact {
     phone: String,
     email: String,
     address: String,
+    description: String,
 }
 
 #[derive(Deserialize)]
@@ -93,6 +95,8 @@ struct ContactIn {
     email: String,
     #[serde(default)]
     address: String,
+    #[serde(default)]
+    description: String,
 }
 
 fn validate_contact(req: &ContactIn) -> AppResult<CleanedContact> {
@@ -102,12 +106,18 @@ fn validate_contact(req: &ContactIn) -> AppResult<CleanedContact> {
     }
     let phone = clean_single_line(&req.phone, MAX_PHONE_CHARS, "invalid_phone")?;
     let email = clean_single_line(&req.email, MAX_EMAIL_CHARS, "invalid_email")?;
-    let address = clean_address(&req.address)?;
+    let address = clean_multiline(&req.address, MAX_ADDRESS_CHARS, "invalid_address")?;
+    let description = clean_multiline(
+        &req.description,
+        MAX_DESCRIPTION_CHARS,
+        "invalid_description",
+    )?;
     Ok(CleanedContact {
         name,
         phone,
         email,
         address,
+        description,
     })
 }
 
@@ -118,6 +128,7 @@ struct ContactRow {
     phone: String,
     email: String,
     address: String,
+    description: String,
     photo_file: Option<String>,
     invitation_id: Option<i64>,
     invite_token: Option<String>,
@@ -140,7 +151,7 @@ struct ContactRow {
 }
 
 const CONTACT_SELECT: &str = "
-    SELECT c.id, c.name, c.phone, c.email, c.address, c.photo_file,
+    SELECT c.id, c.name, c.phone, c.email, c.address, c.description, c.photo_file,
            c.invitation_id, c.invite_token,
            i.created_at AS invite_created_at,
            i.expires_at AS invite_expires_at,
@@ -173,6 +184,7 @@ struct ContactOut {
     phone: String,
     email: String,
     address: String,
+    description: String,
     has_photo: bool,
     photo_url: Option<String>,
     /// Statut de l'invitation : `pending`, `shared`, `clicked`, `joined`, `expired`, `revoked`, ou `none`.
@@ -244,6 +256,7 @@ fn to_out(r: ContactRow, base_url: &str, now: i64) -> ContactOut {
         phone: r.phone,
         email: r.email,
         address: r.address,
+        description: r.description,
         has_photo,
         photo_url,
         invite_status: status,
@@ -332,13 +345,14 @@ async fn create_contact(
     )
     .await?;
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO contacts (name, phone, email, address, invitation_id, invite_token, created_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        "INSERT INTO contacts (name, phone, email, address, description, invitation_id, invite_token, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
     )
     .bind(&data.name)
     .bind(&data.phone)
     .bind(&data.email)
     .bind(&data.address)
+    .bind(&data.description)
     .bind(inv_id)
     .bind(&token)
     .bind(auth.user.id)
@@ -370,12 +384,13 @@ async fn update_contact(
         return Err(AppError::NotFound);
     };
     sqlx::query(
-        "UPDATE contacts SET name = ?, phone = ?, email = ?, address = ?, updated_at = ? WHERE id = ?",
+        "UPDATE contacts SET name = ?, phone = ?, email = ?, address = ?, description = ?, updated_at = ? WHERE id = ?",
     )
     .bind(&data.name)
     .bind(&data.phone)
     .bind(&data.email)
     .bind(&data.address)
+    .bind(&data.description)
     .bind(now)
     .bind(id)
     .execute(&mut *tx)
@@ -668,18 +683,21 @@ mod tests {
             phone: "".into(),
             email: "".into(),
             address: "".into(),
+            description: "".into(),
         };
         let cleaned = validate_contact(&minimal).unwrap();
         assert_eq!(cleaned.name, "Mamie");
         assert_eq!(cleaned.phone, "");
         assert_eq!(cleaned.email, "");
         assert_eq!(cleaned.address, "");
+        assert_eq!(cleaned.description, "");
 
         let empty_name = ContactIn {
             name: "   ".into(),
             phone: "0600000000".into(),
             email: "".into(),
             address: "".into(),
+            description: "".into(),
         };
         assert!(validate_contact(&empty_name).is_err());
 
@@ -688,16 +706,28 @@ mod tests {
             phone: "06 12 34 56 78".into(),
             email: "paul@example.fr".into(),
             address: "12 rue des Fleurs\r\n75001 Paris\n".into(),
+            description: "  Rencontré sur le chemin\r\nSuper accueil  ".into(),
         };
         let c = validate_contact(&with_addr).unwrap();
         assert_eq!(c.address, "12 rue des Fleurs\n75001 Paris");
+        assert_eq!(c.description, "Rencontré sur le chemin\nSuper accueil");
 
         let ctrl = ContactIn {
             name: "Bad\u{0007}Name".into(),
             phone: "".into(),
             email: "".into(),
             address: "".into(),
+            description: "".into(),
         };
         assert!(validate_contact(&ctrl).is_err());
+
+        let bad_desc = ContactIn {
+            name: "Paul".into(),
+            phone: "".into(),
+            email: "".into(),
+            address: "".into(),
+            description: "ok\u{0007}no".into(),
+        };
+        assert!(validate_contact(&bad_desc).is_err());
     }
 }

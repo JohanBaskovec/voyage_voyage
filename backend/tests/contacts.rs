@@ -203,7 +203,8 @@ async fn contacts_full_workflow_and_privacy() {
             "name": "Mamie Claire",
             "phone": "06 11 22 33 44",
             "email": "claire@exemple.fr",
-            "address": "10 rue des Lilas\n69001 Lyon"
+            "address": "10 rue des Lilas\n69001 Lyon",
+            "description": "Grand-mère côté maternel\nAdore les cartes postales"
         })),
     )
     .await;
@@ -213,6 +214,10 @@ async fn contacts_full_workflow_and_privacy() {
     assert_eq!(created.body["phone"], "06 11 22 33 44");
     assert_eq!(created.body["email"], "claire@exemple.fr");
     assert_eq!(created.body["address"], "10 rue des Lilas\n69001 Lyon");
+    assert_eq!(
+        created.body["description"],
+        "Grand-mère côté maternel\nAdore les cartes postales"
+    );
     assert_eq!(created.body["invite_status"], "pending");
     assert!(created.body["shared_at"].is_null());
     assert!(created.body["clicked_at"].is_null());
@@ -236,6 +241,7 @@ async fn contacts_full_workflow_and_privacy() {
     assert_eq!(minimal.body["phone"], "");
     assert_eq!(minimal.body["email"], "");
     assert_eq!(minimal.body["address"], "");
+    assert_eq!(minimal.body["description"], "");
     let minimal_id = minimal.body["id"].as_i64().unwrap();
 
     // 4. Mise à jour de la fiche.
@@ -245,12 +251,13 @@ async fn contacts_full_workflow_and_privacy() {
         &format!("/api/v1/contacts/{minimal_id}"),
         Some(&author),
         false,
-        Some(json!({"name": "Marc", "phone": "07 00 00 00 00"})),
+        Some(json!({"name": "Marc", "phone": "07 00 00 00 00", "description": "Rencontré à Lyon"})),
     )
     .await;
     assert_eq!(updated.status, StatusCode::OK);
     assert_eq!(updated.body["name"], "Marc");
     assert_eq!(updated.body["phone"], "07 00 00 00 00");
+    assert_eq!(updated.body["description"], "Rencontré à Lyon");
 
     // 5. Photo privée : upload, lecture auteur-only, en-têtes private/no-store, introuvable sur /media/.
     let photo_res = call_raw(

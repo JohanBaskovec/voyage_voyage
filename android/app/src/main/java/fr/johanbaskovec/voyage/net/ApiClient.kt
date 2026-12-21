@@ -335,6 +335,7 @@ data class ContactDto(
     val phone: String = "",
     val email: String = "",
     val address: String = "",
+    val description: String = "",
     @SerialName("has_photo") val hasPhoto: Boolean = false,
     @SerialName("photo_url") val photoUrl: String? = null,
     @SerialName("invite_status") val inviteStatus: String = "none",
@@ -365,6 +366,7 @@ data class ContactDetailDto(
     val phone: String = "",
     val email: String = "",
     val address: String = "",
+    val description: String = "",
     @SerialName("has_photo") val hasPhoto: Boolean = false,
     @SerialName("photo_url") val photoUrl: String? = null,
     @SerialName("invite_status") val inviteStatus: String = "none",
@@ -394,6 +396,7 @@ data class ContactDetailDto(
         phone = phone,
         email = email,
         address = address,
+        description = description,
         hasPhoto = hasPhoto,
         photoUrl = photoUrl,
         inviteStatus = inviteStatus,
@@ -427,6 +430,7 @@ data class ContactInDto(
     val phone: String = "",
     val email: String = "",
     val address: String = "",
+    val description: String = "",
 )
 
 @Serializable
