@@ -79,9 +79,49 @@ jobs:
         with:
           name: rapport-tests-appli
           path: android/app/build/reports/tests
-          retention-days: 14
+          retention-days: 7
+
+      - name: Préparer l'APK
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')
+        run: |
+          if [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/voyage.apk"
+          else
+            cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/voyage.apk"
+          fi
 
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')
         with:
           name: voyage-apk
-          path: android/app/build/outputs/apk/*/*.apk
+          path: ${{ runner.temp }}/voyage.apk
+          retention-days: 1
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: voyage-apk
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            TAG="android-latest"
+            TITLE="Dernière version Android"
+            NOTES="APK compilé depuis la branche main. Remplacé à chaque mise à jour."
+            EXTRA=""
+          else
+            TAG="android-dev"
+            TITLE="Dernière compilation Android de dev"
+            NOTES="APK compilé depuis la branche dev. Remplacé à chaque compilation."
+            EXTRA="--prerelease"
+          fi
+          gh release view "$TAG" >/dev/null 2>&1 ||
+            gh release create "$TAG" $EXTRA --target "$GITHUB_SHA" --title "$TITLE" --notes "$NOTES"
+          gh release upload "$TAG" voyage.apk --clobber

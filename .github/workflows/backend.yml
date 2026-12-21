@@ -54,10 +54,11 @@ jobs:
         with:
           name: rapport-tests-site
           path: e2e/playwright-report
-          retention-days: 14
+          retention-days: 7
       # Binaire statique : il tourne sur n'importe quel Linux x86_64.
       - run: cargo build --release --target x86_64-unknown-linux-musl
       - uses: actions/upload-artifact@v4
         with:
           name: voyage-linux-x86_64
           path: backend/target/x86_64-unknown-linux-musl/release/voyage
+          retention-days: 1

@@ -155,8 +155,10 @@ la mise en ligne se fait à la main avec `deploy-live voyage`. Voir
 
 ## Installer l'appli sur vos téléphones
 
-1. Sur GitHub, onglet **Actions**, workflow **Android** : ouvrez la dernière
-   exécution réussie et téléchargez l'artefact `voyage-apk`.
+1. Téléchargez `voyage.apk` depuis la release GitHub
+   [`android-latest`](https://github.com/JohanBaskovec/voyage_voyage/releases/tag/android-latest)
+   (mise à jour automatiquement à chaque mise à jour de `main` ; la version de
+   `dev` est dans [`android-dev`](https://github.com/JohanBaskovec/voyage_voyage/releases/tag/android-dev)).
 2. Copiez l'APK sur le téléphone et ouvrez-le. Android demande d'autoriser
    l'installation depuis cette source.
 3. Ouvrez l'appli, connectez-vous, puis suivez la carte « Pour un
