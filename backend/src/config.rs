@@ -108,6 +108,11 @@ impl Config {
         self.data_dir.join("media")
     }
 
+    /// Photos privées des fiches contacts (jamais servies publiquement).
+    pub fn contacts_dir(&self) -> PathBuf {
+        self.data_dir.join("contacts")
+    }
+
     /// Configuration pour les tests.
     pub fn for_tests() -> Self {
         Config {

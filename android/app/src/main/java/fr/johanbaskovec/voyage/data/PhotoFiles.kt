@@ -29,10 +29,21 @@ data class ImportedPhoto(val file: File, val width: Int, val height: Int, val ta
 object PhotoFiles {
     const val MAX_PX = 2560
     private const val QUALITY = 88
+    const val AVATAR_MAX_PX = 800
+    private const val AVATAR_QUALITY = 84
 
     fun dir(context: Context) = File(context.filesDir, "photos").apply { mkdirs() }
 
-    suspend fun import(context: Context, uri: Uri, clientId: String): ImportedPhoto =
+    suspend fun importAvatar(context: Context, uri: Uri, name: String): ImportedPhoto =
+        import(context, uri, name, maxPx = AVATAR_MAX_PX, quality = AVATAR_QUALITY)
+
+    suspend fun import(
+        context: Context,
+        uri: Uri,
+        clientId: String,
+        maxPx: Int = MAX_PX,
+        quality: Int = QUALITY,
+    ): ImportedPhoto =
         withContext(Dispatchers.IO) {
             val resolver = context.contentResolver
             val (orientation, takenAt) = runCatching {
@@ -48,12 +59,12 @@ object PhotoFiles {
             if (bounds.outWidth <= 0) throw IOException("Image illisible")
 
             var sample = 1
-            while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_PX) sample *= 2
+            while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxPx) sample *= 2
             val decoded = resolver.openInputStream(uri)?.use {
                 BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
             } ?: throw IOException("Image illisible")
 
-            val scale = MAX_PX.toFloat() / max(decoded.width, decoded.height)
+            val scale = maxPx.toFloat() / max(decoded.width, decoded.height)
             val matrix = Matrix().apply {
                 if (scale < 1f) postScale(scale, scale)
                 when (orientation) {
@@ -83,7 +94,7 @@ object PhotoFiles {
             try {
                 val width = bitmap.width
                 val height = bitmap.height
-                val ok = tmp.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, QUALITY, it) }
+                val ok = tmp.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, quality, it) }
                 if (!ok) throw IOException("Impossible de compresser la photo")
                 if (!tmp.renameTo(file)) throw IOException("Impossible d'enregistrer la photo")
                 ImportedPhoto(file, width, height, takenAt)

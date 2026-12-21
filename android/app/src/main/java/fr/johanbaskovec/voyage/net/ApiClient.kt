@@ -325,6 +325,113 @@ data class VisitorDto(
 @Serializable
 private data class VisitorsResponse(val visitors: List<VisitorDto>)
 
+// ---------------------------------------------------------------------------
+// Contacts privés (auteurs uniquement)
+
+@Serializable
+data class ContactDto(
+    val id: Long,
+    val name: String,
+    val phone: String = "",
+    val email: String = "",
+    val address: String = "",
+    @SerialName("has_photo") val hasPhoto: Boolean = false,
+    @SerialName("photo_url") val photoUrl: String? = null,
+    @SerialName("invite_status") val inviteStatus: String = "none",
+    @SerialName("invite_url") val inviteUrl: String? = null,
+    @SerialName("invite_created_at") val inviteCreatedAt: Long? = null,
+    @SerialName("invite_expires_at") val inviteExpiresAt: Long? = null,
+    @SerialName("shared_at") val sharedAt: Long? = null,
+    @SerialName("clicked_at") val clickedAt: Long? = null,
+    @SerialName("used_at") val usedAt: Long? = null,
+    @SerialName("revoked_at") val revokedAt: Long? = null,
+    @SerialName("user_id") val userId: Long? = null,
+    @SerialName("visitor_username") val visitorUsername: String? = null,
+    @SerialName("visitor_display_name") val visitorDisplayName: String? = null,
+    @SerialName("visitor_blocked") val visitorBlocked: Boolean = false,
+    @SerialName("visitor_last_seen_at") val visitorLastSeenAt: Long? = null,
+    @SerialName("account_deleted") val accountDeleted: Boolean = false,
+    @SerialName("comment_count") val commentCount: Int = 0,
+    @SerialName("message_count") val messageCount: Int = 0,
+    @SerialName("unread_messages") val unreadMessages: Int = 0,
+    @SerialName("created_at") val createdAt: Long = 0,
+    @SerialName("updated_at") val updatedAt: Long = 0,
+)
+
+@Serializable
+data class ContactDetailDto(
+    val id: Long,
+    val name: String,
+    val phone: String = "",
+    val email: String = "",
+    val address: String = "",
+    @SerialName("has_photo") val hasPhoto: Boolean = false,
+    @SerialName("photo_url") val photoUrl: String? = null,
+    @SerialName("invite_status") val inviteStatus: String = "none",
+    @SerialName("invite_url") val inviteUrl: String? = null,
+    @SerialName("invite_created_at") val inviteCreatedAt: Long? = null,
+    @SerialName("invite_expires_at") val inviteExpiresAt: Long? = null,
+    @SerialName("shared_at") val sharedAt: Long? = null,
+    @SerialName("clicked_at") val clickedAt: Long? = null,
+    @SerialName("used_at") val usedAt: Long? = null,
+    @SerialName("revoked_at") val revokedAt: Long? = null,
+    @SerialName("user_id") val userId: Long? = null,
+    @SerialName("visitor_username") val visitorUsername: String? = null,
+    @SerialName("visitor_display_name") val visitorDisplayName: String? = null,
+    @SerialName("visitor_blocked") val visitorBlocked: Boolean = false,
+    @SerialName("visitor_last_seen_at") val visitorLastSeenAt: Long? = null,
+    @SerialName("account_deleted") val accountDeleted: Boolean = false,
+    @SerialName("comment_count") val commentCount: Int = 0,
+    @SerialName("message_count") val messageCount: Int = 0,
+    @SerialName("unread_messages") val unreadMessages: Int = 0,
+    @SerialName("created_at") val createdAt: Long = 0,
+    @SerialName("updated_at") val updatedAt: Long = 0,
+    val comments: List<CommentDto> = emptyList(),
+) {
+    fun toContact(): ContactDto = ContactDto(
+        id = id,
+        name = name,
+        phone = phone,
+        email = email,
+        address = address,
+        hasPhoto = hasPhoto,
+        photoUrl = photoUrl,
+        inviteStatus = inviteStatus,
+        inviteUrl = inviteUrl,
+        inviteCreatedAt = inviteCreatedAt,
+        inviteExpiresAt = inviteExpiresAt,
+        sharedAt = sharedAt,
+        clickedAt = clickedAt,
+        usedAt = usedAt,
+        revokedAt = revokedAt,
+        userId = userId,
+        visitorUsername = visitorUsername,
+        visitorDisplayName = visitorDisplayName,
+        visitorBlocked = visitorBlocked,
+        visitorLastSeenAt = visitorLastSeenAt,
+        accountDeleted = accountDeleted,
+        commentCount = commentCount,
+        messageCount = messageCount,
+        unreadMessages = unreadMessages,
+        createdAt = createdAt,
+        updatedAt = updatedAt,
+    )
+}
+
+@Serializable
+private data class ContactsResponse(val contacts: List<ContactDto>)
+
+@Serializable
+data class ContactInDto(
+    val name: String,
+    val phone: String = "",
+    val email: String = "",
+    val address: String = "",
+)
+
+@Serializable
+private data class SharedRequest(val shared: Boolean)
+
 /** Erreur renvoyée par le serveur. */
 class ApiException(val status: Int, message: String) : IOException(message) {
     val isUnauthorized get() = status == 401
@@ -495,6 +602,43 @@ class ApiClient {
 
     suspend fun setBlocked(server: String, token: String, visitorId: Long, blocked: Boolean) {
         call(server, "visitors/$visitorId/" + if (blocked) "block" else "unblock", token, "{}")
+    }
+
+    // --- Contacts privés ---
+
+    suspend fun contacts(server: String, token: String): List<ContactDto> =
+        json.decodeFromString<ContactsResponse>(call(server, "contacts", token, null)).contacts
+
+    suspend fun contact(server: String, token: String, id: Long): ContactDetailDto =
+        json.decodeFromString(call(server, "contacts/$id", token, null))
+
+    suspend fun createContact(server: String, token: String, data: ContactInDto): ContactDetailDto =
+        json.decodeFromString(call(server, "contacts", token, json.encodeToString(data)))
+
+    suspend fun updateContact(server: String, token: String, id: Long, data: ContactInDto): ContactDetailDto =
+        json.decodeFromString(
+            call(server, "contacts/$id", token, json.encodeToString(data).toRequestBody(jsonType), "PUT"),
+        )
+
+    suspend fun deleteContact(server: String, token: String, id: Long) {
+        call(server, "contacts/$id", token, null, "DELETE")
+    }
+
+    suspend fun setContactShared(server: String, token: String, id: Long, shared: Boolean): ContactDto =
+        json.decodeFromString(
+            call(server, "contacts/$id/shared", token, json.encodeToString(SharedRequest(shared))),
+        )
+
+    suspend fun regenerateContactInvitation(server: String, token: String, id: Long): ContactDetailDto =
+        json.decodeFromString(call(server, "contacts/$id/invitation", token, "{}"))
+
+    suspend fun uploadContactPhoto(server: String, token: String, id: Long, file: File): ContactDto =
+        json.decodeFromString(
+            call(server, "contacts/$id/photo", token, file.asRequestBody(jpegType), "PUT"),
+        )
+
+    suspend fun deleteContactPhoto(server: String, token: String, id: Long) {
+        call(server, "contacts/$id/photo", token, null, "DELETE")
     }
 
     suspend fun uploadPoints(server: String, token: String, points: List<PointEntity>): PointsResponse {

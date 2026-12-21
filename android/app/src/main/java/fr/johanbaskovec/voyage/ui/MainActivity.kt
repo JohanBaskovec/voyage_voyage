@@ -69,8 +69,22 @@ class MainActivity : ComponentActivity() {
             if (uris.isNotEmpty()) postsVm.addPhotos(uris)
         }
 
+    private var pendingPhotoContactId: Long = 0L
+
+    private val pickContactPhoto =
+        registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+            val id = pendingPhotoContactId.takeIf { it > 0L } ?: socialVm.contact.value?.contactId ?: 0L
+            pendingPhotoContactId = 0L
+            if (uri != null && id > 0L) socialVm.setContactPhoto(id, uri)
+        }
+
     /** Écran demandé par une notification touchée, en attente d'être ouvert. */
     private val opened = MutableStateFlow<Intent?>(null)
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putLong(KEY_PHOTO_CONTACT_ID, pendingPhotoContactId)
+    }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -80,6 +94,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingPhotoContactId = savedInstanceState?.getLong(KEY_PHOTO_CONTACT_ID) ?: 0L
         // Pas après une recréation (rotation) : l'écran est déjà le bon.
         if (savedInstanceState == null) opened.value = intent
         enableEdgeToEdge()
@@ -88,10 +103,13 @@ class MainActivity : ComponentActivity() {
                 val settings by vm.settings.collectAsStateWithLifecycle()
                 val permissions by vm.permissions.collectAsStateWithLifecycle()
                 val loggedIn = settings != null && settings?.username != null && settings?.needsLogin == false
-                // Écran affiché : home, devices, posts, editor, guests, threads, thread ou comments.
+                // Écran affiché : home, devices, posts, editor, guests, contacts, contact, threads, thread ou comments.
                 var screen by rememberSaveable { mutableStateOf("home") }
-                // Conversation ouverte (écran thread).
+                // Conversation ouverte (écran thread) et écran de retour.
                 var visitorId by rememberSaveable { mutableLongStateOf(0L) }
+                var threadReturnScreen by rememberSaveable { mutableStateOf("threads") }
+                // Contact ouvert (écran contact).
+                var contactId by rememberSaveable { mutableLongStateOf(0L) }
                 // Post ouvert dans l'éditeur (null : nouveau post).
                 var editing by rememberSaveable { mutableStateOf<String?>(null) }
                 // Notification touchée pendant la rédaction d'un post modifié.
@@ -108,6 +126,7 @@ class MainActivity : ComponentActivity() {
                     when (target) {
                         "thread" -> {
                             visitorId = visitor
+                            threadReturnScreen = "threads"
                             socialVm.openThread(visitorId)
                             screen = "thread"
                         }
@@ -212,6 +231,80 @@ class MainActivity : ComponentActivity() {
                                     ),
                                 )
                             }
+                            screen == "contacts" -> {
+                                val contacts by socialVm.contacts.collectAsStateWithLifecycle()
+                                BackHandler { screen = "home" }
+                                ContactsScreen(
+                                    state = contacts,
+                                    actions = ContactsActions(
+                                        onLoad = socialVm::loadContacts,
+                                        onCreate = { data ->
+                                            socialVm.createContact(data) { createdId ->
+                                                contactId = createdId
+                                                screen = "contact"
+                                            }
+                                        },
+                                        onOpen = { id ->
+                                            contactId = id
+                                            socialVm.openContact(id)
+                                            screen = "contact"
+                                        },
+                                        onDismissError = socialVm::dismissContactError,
+                                        onBack = { screen = "home" },
+                                    ),
+                                )
+                            }
+                            screen == "contact" -> {
+                                val contact by socialVm.contact.collectAsStateWithLifecycle()
+                                BackHandler { screen = "contacts" }
+                                LaunchedEffect(contactId) {
+                                    if (socialVm.contact.value?.contactId != contactId) {
+                                        socialVm.openContact(contactId)
+                                    }
+                                }
+                                LaunchedEffect(contact?.deleted) {
+                                    if (contact?.deleted == true) screen = "contacts"
+                                }
+                                contact?.let { detail ->
+                                    ContactDetailScreen(
+                                        state = detail,
+                                        myName = s.displayName ?: s.username,
+                                        actions = ContactDetailActions(
+                                            onLoad = { socialVm.openContact(contactId) },
+                                            onUpdate = { data, onSaved ->
+                                                socialVm.updateContact(contactId, data, onSaved)
+                                            },
+                                            onDelete = { socialVm.deleteContact(contactId) },
+                                            onSetShared = { shared -> socialVm.setContactShared(contactId, shared) },
+                                            onRegenerateLink = { socialVm.regenerateContactInvitation(contactId) },
+                                            onPickPhoto = {
+                                                pendingPhotoContactId = contactId
+                                                pickContactPhoto.launch(
+                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                                )
+                                            },
+                                            onDeletePhoto = { socialVm.deleteContactPhoto(contactId) },
+                                            onOpenThread = { vid ->
+                                                visitorId = vid
+                                                threadReturnScreen = "contact"
+                                                socialVm.openThread(vid)
+                                                screen = "thread"
+                                            },
+                                            onOpenPost = { postId -> openUrl("$serverUrl/fr/p/$postId") },
+                                            onReplyComment = { postId, body ->
+                                                socialVm.replyToContactComment(contactId, postId, body)
+                                            },
+                                            onDeleteComment = { cid ->
+                                                socialVm.deleteContactComment(contactId, cid)
+                                            },
+                                            onCall = { phone -> openUrl("tel:${phone.trim()}") },
+                                            onEmail = { email -> openUrl("mailto:${email.trim()}") },
+                                            onDismissError = socialVm::dismissContactError,
+                                            onBack = { screen = "contacts" },
+                                        ),
+                                    )
+                                }
+                            }
                             screen == "threads" -> {
                                 val threads by socialVm.threads.collectAsStateWithLifecycle()
                                 BackHandler { screen = "home" }
@@ -220,6 +313,7 @@ class MainActivity : ComponentActivity() {
                                     onLoad = socialVm::loadThreads,
                                     onOpen = {
                                         visitorId = it
+                                        threadReturnScreen = "threads"
                                         socialVm.openThread(it)
                                         screen = "thread"
                                     },
@@ -228,7 +322,7 @@ class MainActivity : ComponentActivity() {
                             }
                             screen == "thread" -> {
                                 val thread by socialVm.thread.collectAsStateWithLifecycle()
-                                BackHandler { screen = "threads" }
+                                BackHandler { screen = threadReturnScreen }
                                 // Après une mort du processus, la conversation est rechargée.
                                 LaunchedEffect(visitorId) {
                                     if (socialVm.thread.value?.visitorId != visitorId) socialVm.openThread(visitorId)
@@ -238,7 +332,7 @@ class MainActivity : ComponentActivity() {
                                         state = it,
                                         onRetry = { socialVm.openThread(visitorId) },
                                         onReply = socialVm::reply,
-                                        onBack = { screen = "threads" },
+                                        onBack = { screen = threadReturnScreen },
                                     )
                                 }
                             }
@@ -337,6 +431,7 @@ class MainActivity : ComponentActivity() {
                                         onOpenPosts = { screen = "posts" },
                                         onOpenMessages = { screen = "threads" },
                                         onOpenComments = { screen = "comments" },
+                                        onOpenContacts = { screen = "contacts" },
                                         onOpenGuests = { screen = "guests" },
                                         onNewPost = { openEditor(null) },
                                         onOpenSite = { openUrl(s.serverUrl) },
@@ -417,5 +512,9 @@ class MainActivity : ComponentActivity() {
         } catch (e: ActivityNotFoundException) {
             // Pas de navigateur installé : rien à faire.
         }
+    }
+
+    companion object {
+        private const val KEY_PHOTO_CONTACT_ID = "photo_contact_id"
     }
 }

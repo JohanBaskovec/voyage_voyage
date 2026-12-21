@@ -17,6 +17,11 @@ pub const THUMB_PX: u32 = 480;
 /// Taille maximale d'un envoi.
 pub const MAX_UPLOAD_BYTES: usize = 40 * 1024 * 1024;
 
+/// Plus grand côté d'une photo de profil (contact privé).
+pub const AVATAR_PX: u32 = 800;
+/// Taille maximale d'un envoi de photo de profil.
+pub const MAX_AVATAR_UPLOAD_BYTES: usize = 10 * 1024 * 1024;
+
 pub struct Processed {
     pub large: Vec<u8>,
     pub thumb: Vec<u8>,
@@ -28,7 +33,7 @@ pub struct Processed {
 #[derive(Debug)]
 pub struct InvalidImage(pub String);
 
-pub fn process(bytes: &[u8]) -> Result<Processed, InvalidImage> {
+fn decode_and_orient(bytes: &[u8]) -> Result<DynamicImage, InvalidImage> {
     let invalid = |e: image::ImageError| InvalidImage(format!("unreadable image: {e}"));
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
@@ -43,7 +48,11 @@ pub fn process(bytes: &[u8]) -> Result<Processed, InvalidImage> {
     let orientation = decoder.orientation().map_err(invalid)?;
     let mut img = DynamicImage::from_decoder(decoder).map_err(invalid)?;
     img.apply_orientation(orientation);
+    Ok(img)
+}
 
+pub fn process(bytes: &[u8]) -> Result<Processed, InvalidImage> {
+    let img = decode_and_orient(bytes)?;
     let large = shrink(&img, LARGE_PX);
     let thumb = shrink(&large, THUMB_PX);
     Ok(Processed {
@@ -52,6 +61,13 @@ pub fn process(bytes: &[u8]) -> Result<Processed, InvalidImage> {
         large: encode(&large, 82),
         thumb: encode(&thumb, 78),
     })
+}
+
+/// Redimensionne et réencode une photo de contact en JPEG sans métadonnées.
+pub fn process_avatar(bytes: &[u8]) -> Result<Vec<u8>, InvalidImage> {
+    let img = decode_and_orient(bytes)?;
+    let resized = shrink(&img, AVATAR_PX);
+    Ok(encode(&resized, 84))
 }
 
 fn shrink(img: &DynamicImage, max: u32) -> DynamicImage {
@@ -129,6 +145,36 @@ pub fn remove(dir: &Path, name: &str) {
             tracing::warn!("cannot remove {}: {e}", path.display());
         }
     }
+}
+
+/// Écrit une photo de profil privée de façon atomique (`{name}.jpg`).
+pub fn save_avatar(dir: &Path, name: &str, data: &[u8]) -> anyhow::Result<()> {
+    std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    let path = large_path(dir, name);
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, data).with_context(|| format!("cannot write {}", tmp.display()))?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+pub fn remove_avatar(dir: &Path, name: &str) {
+    let path = large_path(dir, name);
+    if let Err(e) = std::fs::remove_file(&path)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!("cannot remove {}: {e}", path.display());
+    }
+}
+
+/// Vérifie un nom de fichier photo de contact (32 caractères hexa + « .jpg »).
+pub fn is_valid_avatar_name(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".jpg") else {
+        return false;
+    };
+    stem.len() == 32
+        && stem
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 /// Vérifie un nom de fichier demandé dans /media/ (32 caractères hexa,

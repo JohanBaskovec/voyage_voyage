@@ -73,6 +73,7 @@ class HomeActions(
     val onOpenPosts: () -> Unit,
     val onOpenMessages: () -> Unit,
     val onOpenComments: () -> Unit,
+    val onOpenContacts: () -> Unit,
     val onOpenGuests: () -> Unit,
     val onNewPost: () -> Unit,
     val onOpenSite: () -> Unit,
@@ -239,6 +240,7 @@ private fun ProchesCard(inbox: InboxState, actions: HomeActions) {
             )
             ProchesRow("Messages", inbox.unreadMessages, "non lu", "non lus", actions.onOpenMessages)
             ProchesRow("Commentaires", inbox.newComments, "nouveau", "nouveaux", actions.onOpenComments)
+            ProchesRow("Contacts", 0, "", "", actions.onOpenContacts)
             ProchesRow("Invitations et comptes", 0, "", "", actions.onOpenGuests)
         }
     }

@@ -172,12 +172,31 @@ async fn delete_comment(
 }
 
 #[derive(Serialize, sqlx::FromRow)]
-struct RecentComment {
+pub struct RecentComment {
     #[sqlx(flatten)]
     #[serde(flatten)]
-    comment: CommentOut,
-    post_title: String,
-    author_blocked: bool,
+    pub comment: CommentOut,
+    pub post_title: String,
+    pub author_blocked: bool,
+}
+
+pub async fn comments_by_user(
+    db: &sqlx::SqlitePool,
+    user_id: i64,
+    limit: i64,
+) -> sqlx::Result<Vec<RecentComment>> {
+    sqlx::query_as(
+        "SELECT c.id, c.post_id, c.user_id, u.display_name AS author,
+                u.role = 'author' AS is_author, c.body, c.created_at,
+                p.title AS post_title, u.disabled_at IS NOT NULL AS author_blocked
+         FROM comments c JOIN users u ON u.id = c.user_id JOIN posts p ON p.id = c.post_id
+         WHERE c.user_id = ?
+         ORDER BY c.id DESC LIMIT ?",
+    )
+    .bind(user_id)
+    .bind(limit)
+    .fetch_all(db)
+    .await
 }
 
 #[derive(Deserialize)]

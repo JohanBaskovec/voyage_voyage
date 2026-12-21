@@ -141,7 +141,7 @@ fun CommentsScreen(
 }
 
 @Composable
-private fun CommentRow(
+internal fun CommentRow(
     c: CommentDto,
     isNew: Boolean,
     busy: Boolean,
@@ -177,7 +177,7 @@ private fun CommentRow(
 }
 
 @Composable
-private fun ReplyDialog(
+internal fun ReplyDialog(
     comment: CommentDto,
     myName: String?,
     sending: Boolean,

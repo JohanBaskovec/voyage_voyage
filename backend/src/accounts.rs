@@ -246,6 +246,11 @@ async fn join_check(
         return Err(AppError::NotFound);
     };
     state.login_limiter.unrecord_one(&ip_key);
+    sqlx::query("UPDATE invitations SET clicked_at = ? WHERE id = ? AND clicked_at IS NULL")
+        .bind(now_ms())
+        .bind(inv.id)
+        .execute(&state.db)
+        .await?;
     let body = match inv.user_id {
         None => json!({ "kind": "invite" }),
         Some(_) => json!({
@@ -368,6 +373,16 @@ async fn join(
         .bind(inv_id)
         .execute(&mut *tx)
         .await?;
+    if inv_user_id.is_none() {
+        sqlx::query(
+            "UPDATE contacts SET user_id = ?, invite_token = NULL, updated_at = ? WHERE invitation_id = ?",
+        )
+        .bind(user_id)
+        .bind(now)
+        .bind(inv_id)
+        .execute(&mut *tx)
+        .await?;
+    }
     tx.commit().await?;
 
     let user: User =
@@ -509,6 +524,37 @@ struct LinkOut {
     expires_at: i64,
 }
 
+/// Construit l'URL d'invitation avec le jeton dans le fragment `#`.
+pub(crate) fn invite_url(base_url: &str, token: &str) -> String {
+    format!("{}/join#{}", base_url.trim_end_matches('/'), token)
+}
+
+/// Crée une invitation (user_id = None) dans une transaction existante et renvoie `(id, token, url, expires_at)`.
+pub(crate) async fn create_invite_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    base_url: &str,
+    created_by: i64,
+    note: &str,
+    now: i64,
+) -> AppResult<(i64, String, String, i64)> {
+    let note: String = note.trim().chars().take(80).collect();
+    let (token, hash) = auth::new_token();
+    let expires_at = now + INVITE_TTL_MS;
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO invitations (token_hash, created_by, note, user_id, created_at, expires_at)
+         VALUES (?, ?, ?, NULL, ?, ?) RETURNING id",
+    )
+    .bind(hash)
+    .bind(created_by)
+    .bind(note)
+    .bind(now)
+    .bind(expires_at)
+    .fetch_one(&mut **tx)
+    .await?;
+    let url = invite_url(base_url, &token);
+    Ok((id, token, url, expires_at))
+}
+
 async fn new_link(
     state: &AppState,
     created_by: i64,
@@ -538,11 +584,7 @@ async fn new_link(
     .await?;
     // Le jeton est dans le fragment (#) : il n'est jamais envoyé au serveur
     // en ouvrant le lien, donc n'apparaît pas dans les journaux de Nginx.
-    let url = format!(
-        "{}/join#{}",
-        state.config.base_url.trim_end_matches('/'),
-        token
-    );
+    let url = invite_url(&state.config.base_url, &token);
     Ok(LinkOut {
         id,
         url,
@@ -568,6 +610,8 @@ struct InvitationOut {
     created_by: String,
     created_at: i64,
     expires_at: i64,
+    shared_at: Option<i64>,
+    clicked_at: Option<i64>,
     used_at: Option<i64>,
     used_by: Option<String>,
     revoked_at: Option<i64>,
@@ -580,7 +624,7 @@ async fn list_invitations(State(state): State<AppState>, auth: AuthUser) -> AppR
     auth.require_author()?;
     let mut rows: Vec<InvitationOut> = sqlx::query_as(
         "SELECT i.id, i.note, c.display_name AS created_by, i.created_at, i.expires_at,
-                i.used_at, u.display_name AS used_by, i.revoked_at
+                i.shared_at, i.clicked_at, i.used_at, u.display_name AS used_by, i.revoked_at
          FROM invitations i
          JOIN users c ON c.id = i.created_by
          LEFT JOIN users u ON u.id = i.used_by
@@ -610,17 +654,25 @@ async fn revoke_invitation(
     Path(id): Path<i64>,
 ) -> AppResult<StatusCode> {
     auth.require_author()?;
+    let now = now_ms();
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
     let n = sqlx::query(
         "UPDATE invitations SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL AND used_at IS NULL",
     )
-    .bind(now_ms())
+    .bind(now)
     .bind(id)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?
     .rows_affected();
     if n == 0 {
         return Err(AppError::NotFound);
     }
+    sqlx::query("UPDATE contacts SET invite_token = NULL, updated_at = ? WHERE invitation_id = ?")
+        .bind(now)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

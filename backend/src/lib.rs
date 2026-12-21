@@ -4,6 +4,7 @@ pub mod auth;
 pub mod backup;
 pub mod comments;
 pub mod config;
+pub mod contacts;
 pub mod db;
 pub mod departements;
 pub mod error;
@@ -87,7 +88,8 @@ pub fn router(state: AppState) -> Router {
                 .merge(posts::api_router())
                 .merge(accounts::api_router())
                 .merge(comments::api_router())
-                .merge(messages::api_router()),
+                .merge(messages::api_router())
+                .merge(contacts::api_router()),
         )
         .merge(web::router())
         .merge(posts::public_router())

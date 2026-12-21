@@ -3,9 +3,14 @@ package fr.johanbaskovec.voyage.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import android.net.Uri
 import fr.johanbaskovec.voyage.container
+import fr.johanbaskovec.voyage.data.PhotoFiles
 import fr.johanbaskovec.voyage.net.ApiException
 import fr.johanbaskovec.voyage.net.CommentDto
+import fr.johanbaskovec.voyage.net.ContactDetailDto
+import fr.johanbaskovec.voyage.net.ContactDto
+import fr.johanbaskovec.voyage.net.ContactInDto
 import fr.johanbaskovec.voyage.net.InvitationDto
 import fr.johanbaskovec.voyage.net.MessageDto
 import fr.johanbaskovec.voyage.net.ThreadDto
@@ -63,7 +68,30 @@ data class CommentsState(
     val sent: Int = 0,
 )
 
-/** Écrans en ligne de l'étape 4 : invités, messages, commentaires. */
+data class ContactsState(
+    val loading: Boolean = false,
+    val busy: Boolean = false,
+    val contacts: List<ContactDto> = emptyList(),
+    val serverUrl: String = "",
+    val authToken: String? = null,
+    val error: String? = null,
+)
+
+data class ContactDetailState(
+    val contactId: Long,
+    val contact: ContactDetailDto? = null,
+    val loading: Boolean = false,
+    val busy: Boolean = false,
+    val sendingReply: Boolean = false,
+    val deletingComment: Long? = null,
+    val deleted: Boolean = false,
+    val serverUrl: String = "",
+    val authToken: String? = null,
+    val error: String? = null,
+    val replySent: Int = 0,
+)
+
+/** Écrans en ligne de l'étape 4 : invités, messages, commentaires, contacts. */
 class SocialViewModel(app: Application) : AndroidViewModel(app) {
     private val c = app.container
 
@@ -81,6 +109,12 @@ class SocialViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _comments = MutableStateFlow(CommentsState())
     val comments: StateFlow<CommentsState> = _comments.asStateFlow()
+
+    private val _contacts = MutableStateFlow(ContactsState())
+    val contacts: StateFlow<ContactsState> = _contacts.asStateFlow()
+
+    private val _contact = MutableStateFlow<ContactDetailState?>(null)
+    val contact: StateFlow<ContactDetailState?> = _contact.asStateFlow()
 
     /** Lance [block] avec l'adresse du serveur et le jeton ; renvoie un message d'erreur lisible. */
     private suspend fun <T> api(block: suspend (server: String, token: String) -> T): Result<T> {
@@ -110,6 +144,7 @@ class SocialViewModel(app: Application) : AndroidViewModel(app) {
         this is ApiException && status == 429 -> "$action : trop d'envois d'affilée, réessayez dans un moment."
         this is ApiException && message == "too_long" -> "$action : texte trop long (2 000 caractères au plus)."
         this is ApiException && message == "empty" -> "$action : le texte est vide."
+        this is ApiException && message == "name_required" -> "$action : le nom est obligatoire."
         this is ApiException -> "$action : erreur du serveur (${message})."
         this is SerializationException -> "$action : réponse du serveur illisible (portail Wi-Fi ?)."
         else -> "$action : pas de connexion au serveur."
@@ -121,6 +156,8 @@ class SocialViewModel(app: Application) : AndroidViewModel(app) {
         _threads.value = ThreadsState()
         _thread.value = null
         _comments.value = CommentsState()
+        _contacts.value = ContactsState()
+        _contact.value = null
     }
 
     // --- Accueil ---
@@ -315,4 +352,307 @@ class SocialViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun dismissCommentError() = _comments.update { it.copy(error = null) }
+
+    // --- Contacts privés ---
+
+    fun loadContacts() {
+        _contacts.update { it.copy(loading = true, error = null) }
+        viewModelScope.launch {
+            val result = api { s, t -> Triple(s, t, c.api.contacts(s, t)) }
+            _contacts.update { st ->
+                result.fold(
+                    { (s, t, list) ->
+                        st.copy(
+                            loading = false,
+                            contacts = list,
+                            serverUrl = s.trimEnd('/'),
+                            authToken = t,
+                        )
+                    },
+                    { st.copy(loading = false, error = it.readable("Chargement impossible")) },
+                )
+            }
+        }
+    }
+
+    fun createContact(data: ContactInDto, onCreated: (Long) -> Unit) {
+        if (_contacts.value.busy) return
+        _contacts.update { it.copy(busy = true, error = null) }
+        viewModelScope.launch {
+            val result = api { s, t -> Triple(s, t, c.api.createContact(s, t, data)) }
+            result.fold(
+                { (s, t, created) ->
+                    _contacts.update { st ->
+                        st.copy(
+                            busy = false,
+                            serverUrl = s.trimEnd('/'),
+                            authToken = t,
+                            contacts = (st.contacts + created.toContact()).sortedBy { it.name.lowercase() },
+                        )
+                    }
+                    _contact.value = ContactDetailState(
+                        contactId = created.id,
+                        contact = created,
+                        serverUrl = s.trimEnd('/'),
+                        authToken = t,
+                    )
+                    onCreated(created.id)
+                },
+                { e ->
+                    _contacts.update { it.copy(busy = false, error = e.readable("Création impossible")) }
+                },
+            )
+        }
+    }
+
+    fun openContact(id: Long) {
+        val current = _contact.value
+        if (current?.contactId != id) {
+            _contact.value = ContactDetailState(
+                contactId = id,
+                loading = true,
+                serverUrl = _contacts.value.serverUrl,
+                authToken = _contacts.value.authToken,
+            )
+        } else {
+            _contact.update { it?.copy(loading = true, error = null, deleted = false) }
+        }
+        viewModelScope.launch {
+            val result = api { s, t -> Triple(s, t, c.api.contact(s, t, id)) }
+            _contact.update { st ->
+                if (st?.contactId != id) return@update st
+                result.fold(
+                    { (s, t, detail) ->
+                        syncContactInList(detail.toContact())
+                        st.copy(
+                            loading = false,
+                            contact = detail,
+                            serverUrl = s.trimEnd('/'),
+                            authToken = t,
+                        )
+                    },
+                    { st.copy(loading = false, error = it.readable("Chargement impossible")) },
+                )
+            }
+        }
+    }
+
+    fun updateContact(id: Long, data: ContactInDto, onSaved: () -> Unit = {}) {
+        val current = _contact.value ?: return
+        if (current.contactId != id || current.busy) return
+        _contact.value = current.copy(busy = true, error = null)
+        viewModelScope.launch {
+            api { s, t -> c.api.updateContact(s, t, id, data) }.fold(
+                { detail ->
+                    syncContactInList(detail.toContact())
+                    _contact.update { st ->
+                        if (st?.contactId != id) st else st.copy(busy = false, contact = detail)
+                    }
+                    onSaved()
+                },
+                { e ->
+                    _contact.update { st ->
+                        if (st?.contactId != id) st else st.copy(busy = false, error = e.readable("Enregistrement impossible"))
+                    }
+                },
+            )
+        }
+    }
+
+    fun deleteContact(id: Long) {
+        val current = _contact.value ?: return
+        if (current.contactId != id || current.busy) return
+        _contact.value = current.copy(busy = true, error = null)
+        viewModelScope.launch {
+            api { s, t -> c.api.deleteContact(s, t, id) }.fold(
+                {
+                    _contacts.update { st -> st.copy(contacts = st.contacts.filterNot { it.id == id }) }
+                    _contact.update { st ->
+                        if (st?.contactId != id) st else st.copy(busy = false, deleted = true)
+                    }
+                },
+                { e ->
+                    _contact.update { st ->
+                        if (st?.contactId != id) st else st.copy(busy = false, error = e.readable("Suppression impossible"))
+                    }
+                },
+            )
+        }
+    }
+
+    fun setContactShared(id: Long, shared: Boolean) {
+        viewModelScope.launch {
+            api { s, t -> c.api.setContactShared(s, t, id, shared) }.fold(
+                { updated ->
+                    syncContactInList(updated)
+                    _contact.update { st ->
+                        if (st?.contactId != id || st.contact == null) st
+                        else st.copy(
+                            contact = st.contact.copy(
+                                inviteStatus = updated.inviteStatus,
+                                inviteUrl = updated.inviteUrl,
+                                sharedAt = updated.sharedAt,
+                                clickedAt = updated.clickedAt,
+                                usedAt = updated.usedAt,
+                                revokedAt = updated.revokedAt,
+                                updatedAt = updated.updatedAt,
+                            ),
+                        )
+                    }
+                },
+                { e ->
+                    _contact.update { st ->
+                        if (st?.contactId != id) st else st.copy(error = e.readable("Mise à jour impossible"))
+                    }
+                },
+            )
+        }
+    }
+
+    fun regenerateContactInvitation(id: Long) {
+        val current = _contact.value ?: return
+        if (current.contactId != id || current.busy) return
+        _contact.value = current.copy(busy = true, error = null)
+        viewModelScope.launch {
+            api { s, t -> c.api.regenerateContactInvitation(s, t, id) }.fold(
+                { detail ->
+                    syncContactInList(detail.toContact())
+                    _contact.update { st ->
+                        if (st?.contactId != id) st else st.copy(busy = false, contact = detail)
+                    }
+                },
+                { e ->
+                    _contact.update { st ->
+                        if (st?.contactId != id) st else st.copy(busy = false, error = e.readable("Nouveau lien impossible"))
+                    }
+                },
+            )
+        }
+    }
+
+    fun setContactPhoto(id: Long, uri: Uri) {
+        val current = _contact.value ?: return
+        if (current.contactId != id || current.busy) return
+        _contact.value = current.copy(busy = true, error = null)
+        viewModelScope.launch {
+            var tempPath: String? = null
+            try {
+                val imported = PhotoFiles.importAvatar(getApplication(), uri, "contact-upload-$id")
+                tempPath = imported.file.path
+                api { s, t -> c.api.uploadContactPhoto(s, t, id, imported.file) }.fold(
+                    { updated ->
+                        syncContactInList(updated)
+                        _contact.update { st ->
+                            if (st?.contactId != id || st.contact == null) st
+                            else st.copy(
+                                busy = false,
+                                contact = st.contact.copy(
+                                    hasPhoto = updated.hasPhoto,
+                                    photoUrl = updated.photoUrl,
+                                    updatedAt = updated.updatedAt,
+                                ),
+                            )
+                        }
+                    },
+                    { e ->
+                        _contact.update { st ->
+                            if (st?.contactId != id) st else st.copy(busy = false, error = e.readable("Photo non envoyée"))
+                        }
+                    },
+                )
+            } catch (e: IOException) {
+                _contact.update { st ->
+                    if (st?.contactId != id) st else st.copy(busy = false, error = "Photo illisible.")
+                }
+            } finally {
+                PhotoFiles.delete(tempPath)
+            }
+        }
+    }
+
+    fun deleteContactPhoto(id: Long) {
+        val current = _contact.value ?: return
+        if (current.contactId != id || current.busy) return
+        _contact.value = current.copy(busy = true, error = null)
+        viewModelScope.launch {
+            api { s, t -> c.api.deleteContactPhoto(s, t, id) }.fold(
+                {
+                    _contacts.update { st ->
+                        st.copy(contacts = st.contacts.map { if (it.id == id) it.copy(hasPhoto = false, photoUrl = null) else it })
+                    }
+                    _contact.update { st ->
+                        if (st?.contactId != id || st.contact == null) st
+                        else st.copy(busy = false, contact = st.contact.copy(hasPhoto = false, photoUrl = null))
+                    }
+                },
+                { e ->
+                    _contact.update { st ->
+                        if (st?.contactId != id) st else st.copy(busy = false, error = e.readable("Suppression de la photo impossible"))
+                    }
+                },
+            )
+        }
+    }
+
+    fun replyToContactComment(contactId: Long, postId: Long, body: String) {
+        val current = _contact.value ?: return
+        if (current.contactId != contactId || body.isBlank() || current.sendingReply) return
+        _contact.value = current.copy(sendingReply = true, error = null)
+        viewModelScope.launch {
+            api { s, t -> c.api.postComment(s, t, postId, body) }.fold(
+                { created ->
+                    c.settings.setLastSeenCommentId(created.id)
+                    _contact.update { st ->
+                        if (st?.contactId != contactId) st else st.copy(sendingReply = false, replySent = st.replySent + 1)
+                    }
+                },
+                { e ->
+                    _contact.update { st ->
+                        if (st?.contactId != contactId) st else st.copy(sendingReply = false, error = e.readable("Réponse non publiée"))
+                    }
+                },
+            )
+        }
+    }
+
+    fun deleteContactComment(contactId: Long, commentId: Long) {
+        val current = _contact.value ?: return
+        if (current.contactId != contactId || current.deletingComment != null) return
+        _contact.value = current.copy(deletingComment = commentId, error = null)
+        viewModelScope.launch {
+            api { s, t -> c.api.deleteComment(s, t, commentId) }.fold(
+                {
+                    _contact.update { st ->
+                        if (st?.contactId != contactId || st.contact == null) st
+                        else st.copy(
+                            deletingComment = null,
+                            contact = st.contact.copy(
+                                comments = st.contact.comments.filterNot { it.id == commentId },
+                                commentCount = (st.contact.commentCount - 1).coerceAtLeast(0),
+                            ),
+                        )
+                    }
+                },
+                { e ->
+                    _contact.update { st ->
+                        if (st?.contactId != contactId) st else st.copy(deletingComment = null, error = e.readable("Suppression impossible"))
+                    }
+                },
+            )
+        }
+    }
+
+    fun dismissContactError() {
+        _contacts.update { it.copy(error = null) }
+        _contact.update { it?.copy(error = null) }
+    }
+
+    private fun syncContactInList(updated: ContactDto) {
+        _contacts.update { st ->
+            val exists = st.contacts.any { it.id == updated.id }
+            val next = if (exists) st.contacts.map { if (it.id == updated.id) updated else it }
+            else st.contacts + updated
+            st.copy(contacts = next.sortedBy { it.name.lowercase() })
+        }
+    }
 }
