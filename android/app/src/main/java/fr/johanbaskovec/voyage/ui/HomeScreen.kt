@@ -43,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import fr.johanbaskovec.voyage.tracking.LocationService
 import fr.johanbaskovec.voyage.tracking.MotionState
 import fr.johanbaskovec.voyage.tracking.PermissionState
 import fr.johanbaskovec.voyage.tracking.TrackingMode
@@ -63,6 +64,7 @@ class HomeActions(
     val onPublicDelayChange: (Int) -> Unit,
     val onTripStartChange: (String?) -> Unit,
     val onOpenDepartements: () -> Unit,
+    val onOpenLocationSettings: () -> Unit,
     val onRequestLocation: () -> Unit,
     val onRequestBackgroundLocation: () -> Unit,
     val onRequestNotifications: () -> Unit,
@@ -132,6 +134,7 @@ fun HomeScreen(
         TrackingCard(
             enabled = s.trackingEnabled,
             canTrack = permissions.canTrack,
+            locationEnabled = permissions.locationEnabled,
             mode = s.trackingMode,
             onEnabledChange = actions.onTrackingChange,
             onModeChange = actions.onModeChange,
@@ -186,6 +189,7 @@ fun HomeScreen(
 private fun TrackingCard(
     enabled: Boolean,
     canTrack: Boolean,
+    locationEnabled: Boolean,
     mode: TrackingMode,
     onEnabledChange: (Boolean) -> Unit,
     onModeChange: (TrackingMode) -> Unit,
@@ -196,15 +200,26 @@ private fun TrackingCard(
                 Column(Modifier.weight(1f)) {
                     Text("Enregistrer le trajet", style = MaterialTheme.typography.titleLarge)
                     val gpsPaused by MotionState.gpsPaused.collectAsStateWithLifecycle()
+                    val serviceRunning by LocationService.running.collectAsStateWithLifecycle()
+                    val serviceLocationEnabled by LocationService.locationEnabled.collectAsStateWithLifecycle()
+                    val requestFailed by LocationService.requestFailed.collectAsStateWithLifecycle()
+                    val gpsOn = if (serviceRunning) serviceLocationEnabled else locationEnabled
+                    val warning = enabled && canTrack && (!gpsOn || requestFailed)
                     Text(
                         when {
                             !canTrack -> "Autorisez d'abord l'accès à la position."
+                            enabled && !gpsOn -> "Localisation du téléphone désactivée : aucune position enregistrée."
+                            enabled && requestFailed -> "Accès au GPS impossible."
                             enabled && gpsPaused -> "Téléphone immobile : GPS au ralenti."
                             enabled -> "En cours, même écran éteint."
                             else -> "En pause."
                         },
                         style = MaterialTheme.typography.bodyMedium,
-                        color = if (enabled && canTrack) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = when {
+                            warning -> MaterialTheme.colorScheme.error
+                            enabled && canTrack -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                     )
                 }
                 Switch(checked = enabled && canTrack, onCheckedChange = onEnabledChange, enabled = canTrack)
@@ -399,6 +414,14 @@ private fun PermissionsCard(p: PermissionState, actions: HomeActions) {
     ) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Pour un enregistrement fiable", style = MaterialTheme.typography.titleMedium)
+            if (!p.locationEnabled) {
+                PermissionRow(
+                    "Localisation du téléphone désactivée",
+                    "Activez la localisation (GPS) dans les réglages du téléphone pour enregistrer le trajet.",
+                    "Activer",
+                    actions.onOpenLocationSettings,
+                )
+            }
             if (!p.fineLocation) {
                 PermissionRow(
                     "Accès à la position précise",

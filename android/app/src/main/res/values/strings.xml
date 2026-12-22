@@ -4,6 +4,11 @@
     <string name="channel_tracking">Enregistrement du trajet</string>
     <string name="channel_tracking_description">Notification affichée pendant l\'enregistrement de la position</string>
     <string name="notification_title">Trajet en cours d\'enregistrement</string>
+    <string name="notification_title_location_off">Localisation désactivée</string>
+    <string name="notification_location_off">Activez la localisation du téléphone pour reprendre</string>
+    <string name="notification_action_enable_location">Activer</string>
+    <string name="notification_title_error">Enregistrement interrompu</string>
+    <string name="notification_error">Accès au GPS impossible, ouvrez l\'appli pour réessayer</string>
     <string name="notification_waiting">En attente du signal GPS…</string>
     <string name="notification_last_point">Dernière position : %1$s</string>
     <string name="notification_paused">Immobile, GPS au ralenti · %1$s</string>

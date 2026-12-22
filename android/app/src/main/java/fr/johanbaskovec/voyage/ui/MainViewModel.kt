@@ -231,6 +231,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _permissions.value = PermissionState.of(getApplication())
     }
 
+    /** Relance l'enregistrement si le système (ex. MIUI) l'a coupé alors qu'il est activé. */
+    fun ensureTrackingRunning() {
+        viewModelScope.launch {
+            val s = c.settings.current()
+            if (s.username != null && !s.needsLogin && s.trackingEnabled && PermissionState.of(getApplication()).canTrack) {
+                LocationService.ensureRunning(getApplication())
+            }
+        }
+    }
+
     fun login(serverUrl: String, username: String, password: String) {
         val server = serverUrl.trim().trimEnd('/')
         if (username.isBlank() || password.isEmpty() || _login.value.loading) return

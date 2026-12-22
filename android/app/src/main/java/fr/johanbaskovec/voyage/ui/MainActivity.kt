@@ -92,6 +92,12 @@ class MainActivity : ComponentActivity() {
         opened.value = intent
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // Fermer le panneau des réglages rapides (bouton Localisation) ne relance pas toujours onResume.
+        if (hasFocus) vm.refreshPermissions()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pendingPhotoContactId = savedInstanceState?.getLong(KEY_PHOTO_CONTACT_ID) ?: 0L
@@ -173,9 +179,14 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Les autorisations ont pu changer dans les réglages du téléphone.
+                // Si le service détecte que la localisation système vient de basculer, rafraîchit la carte.
+                val serviceLocationEnabled by LocationService.locationEnabled.collectAsStateWithLifecycle()
+                LaunchedEffect(serviceLocationEnabled) { vm.refreshPermissions() }
+
+                // Les autorisations ont pu changer dans les réglages, ou le système a pu tuer le service.
                 LifecycleResumeEffect(Unit) {
                     vm.refreshPermissions()
+                    vm.ensureTrackingRunning()
                     onPauseOrDispose { }
                 }
 
@@ -421,6 +432,7 @@ class MainActivity : ComponentActivity() {
                                         onPublicDelayChange = vm::setPublicDelay,
                                         onTripStartChange = vm::setTripStart,
                                         onOpenDepartements = { openUrl("$serverUrl/fr/#departements") },
+                                        onOpenLocationSettings = ::openLocationSettings,
                                         onRequestLocation = ::requestLocation,
                                         onRequestBackgroundLocation = ::requestBackgroundLocation,
                                         onRequestNotifications = ::requestNotifications,
@@ -495,6 +507,14 @@ class MainActivity : ComponentActivity() {
             .setData("package:$packageName".toUri())
         try {
             startActivity(intent)
+        } catch (e: ActivityNotFoundException) {
+            openAppSettings()
+        }
+    }
+
+    private fun openLocationSettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
         } catch (e: ActivityNotFoundException) {
             openAppSettings()
         }
